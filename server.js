@@ -22,6 +22,7 @@ function flush() {
   fs.writeFileSync(DB + '.tmp', JSON.stringify(db));
   fs.renameSync(DB + '.tmp', DB);
 }
+db.calls ||= [];
 const save = () => { if (!timer) timer = setTimeout(flush, 300); };
 for (const s of ['SIGINT', 'SIGTERM']) process.on(s, () => { flush(); process.exit(0); });
 
@@ -130,10 +131,13 @@ const api = {
     const names = {};
     for (const m of messages) { const p = m.from === me.phone ? m.to : m.from; names[p] = db.users[p].name; }
     const statuses = db.statuses.filter(s => canSeeStatus(me.phone, s)).map(s => ({ ...s, name: db.users[s.from].name }));
+    const calls = db.calls.filter(c => c.from === me.phone || c.to === me.phone).slice(-100);
+    for (const c of calls) { const p = c.from === me.phone ? c.to : c.from; names[p] ||= db.users[p].name; }
+    const favorites = me.favorites || [];
     const avatars = {};
     for (const p of [me.phone, ...Object.keys(me.contacts), ...Object.keys(names), ...statuses.map(s => s.from)])
       if (db.users[p]?.avatar) avatars[p] = db.users[p].avatar;
-    return { me: pub(me), contacts, messages, statuses, names, avatars };
+    return { me: pub(me), contacts, messages, statuses, names, avatars, calls, favorites };
   },
   async 'POST /api/avatar'(req) {
     const me = auth(req); const b = await json(req); const old = me.avatar;
@@ -159,6 +163,12 @@ const api = {
   },
   async 'POST /api/contacts/delete'(req) {
     const me = auth(req); delete me.contacts[normPhone((await json(req)).phone)]; save(); return {};
+  },
+  async 'POST /api/favorite'(req) {
+    const me = auth(req); const b = await json(req); const phone = normPhone(b.phone);
+    const list = new Set(me.favorites || []);
+    if (b.on && Object.hasOwn(me.contacts, phone)) list.add(phone); else list.delete(phone);
+    me.favorites = [...list]; save(); return {};
   },
   async 'POST /api/upload'(req) {
     const me = auth(req);
@@ -253,11 +263,23 @@ const api = {
   // Сигналы WebRTC для звонков. Сам звук и видео идут напрямую между телефонами.
   async 'POST /api/signal'(req) {
     const me = auth(req); const b = await json(req); const to = normPhone(b.to);
-    if (!['offer', 'answer', 'ice', 'end', 'busy'].includes(b.type) || !db.users[to] || to === me.phone)
+    if (to && !db.users[to]) throw new Fail(404, 'Этот номер ещё не зарегистрирован в приложении');
+    if (!['offer', 'answer', 'ice', 'end', 'busy'].includes(b.type) || !to || to === me.phone)
       throw new Fail(400, 'Неверный сигнал');
     if (b.type === 'offer') limit('call:' + me.phone, 20, 60000);
     const online = !!streams.get(to)?.size;
     push(to, 'signal', { from: me.phone, name: me.name, type: b.type, callId: b.callId, video: !!b.video, data: b.data });
+    // история звонков
+    const callId = String(b.callId).slice(0, 80);
+    if (b.type === 'offer') {
+      db.calls.push({ id: callId, from: me.phone, to, video: !!b.video, time: Date.now(), answered: false });
+      if (db.calls.length > 5000) db.calls.shift();
+    }
+    if (b.type === 'answer') {
+      const c = db.calls.find(x => x.id === callId && x.from === to && x.to === me.phone);
+      if (c) c.answered = true;
+    }
+    if (['offer', 'answer', 'end'].includes(b.type)) { save(); push(me.phone, 'refresh', {}); push(to, 'refresh', {}); }
     // остальные мои устройства перестают звонить
     if (b.type === 'answer' || b.type === 'end') push(me.phone, 'taken', { callId: b.callId }, b.client);
     return { online };

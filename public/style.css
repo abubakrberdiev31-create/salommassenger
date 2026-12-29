@@ -85,3 +85,26 @@ header .ava{width:36px;height:36px;border:1px solid #fff8;font-size:16px}
 header .me-ava{padding:0}
 .profile{align-items:center;text-align:center;padding-top:30px}
 .profile .ava.big{width:160px;height:160px;font-size:60px}
+.fabs{position:relative;height:0}
+.fabs{display:flex;flex-direction:column;align-items:flex-end;justify-content:flex-end;gap:12px;padding-right:16px;transform:translateY(-14px)}
+.fab{background:#1fa85a;width:60px;height:60px;border-radius:18px;font-size:26px;box-shadow:0 3px 10px #0004;flex:none;z-index:2}
+.fab.small{width:48px;height:48px;border-radius:14px;background:var(--their);font-size:20px}
+main{padding-bottom:8px}
+h3{padding:14px 16px 4px;font-size:18px}
+h3.big{font-size:22px}
+.row.plain{border:0}
+.row .grow{background:none;border:0;text-align:left;cursor:pointer}
+.row.missed b{color:var(--red)}
+.row>button:not(.grow){flex:none}
+.call-btn{font-size:22px;width:40px;height:40px}
+.actions{display:flex;justify-content:space-around;padding:18px 6px 6px}
+.act{display:flex;flex-direction:column;align-items:center;gap:6px;font-size:13px;color:var(--mute);width:84px}
+.act span{width:60px;height:60px;border-radius:50%;background:var(--their);display:grid;place-items:center;font-size:24px}
+.act.on span{background:var(--mine)}
+.plus-ava{position:relative;flex:none}
+.plus-ava .ava{width:54px;height:54px}
+.plus-ava i{position:absolute;right:-4px;bottom:-4px;width:24px;height:24px;border-radius:50%;background:#1fa85a;color:#fff;font:700 18px/20px system-ui;border:2px solid var(--bg);text-align:center}
+.draft{max-width:100%;max-height:50dvh;border-radius:12px;align-self:center}
+.dial{text-align:center;font-size:26px}
+.keys{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.keys button{background:var(--their);border-radius:14px;padding:12px;font-size:24px}
