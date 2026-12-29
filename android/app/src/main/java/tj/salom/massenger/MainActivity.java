@@ -4,7 +4,6 @@ import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
-import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Bundle;
@@ -16,17 +15,15 @@ import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
-import android.widget.EditText;
 
 public class MainActivity extends Activity {
+    private static final String SERVER = "https://salommassenger.onrender.com";
     private WebView web;
     private ValueCallback<Uri[]> fileCallback;
-    private SharedPreferences prefs;
 
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
-        prefs = getSharedPreferences("app", MODE_PRIVATE);
         web = new WebView(this);
         setContentView(web);
         WebSettings s = web.getSettings();
@@ -42,7 +39,7 @@ public class MainActivity extends Activity {
             }
             @Override
             public void onReceivedError(WebView v, WebResourceRequest r, WebResourceError e) {
-                if (r.isForMainFrame()) askAddress();
+                if (r.isForMainFrame()) showOffline();
             }
         });
         web.setWebChromeClient(new WebChromeClient() {
@@ -71,30 +68,21 @@ public class MainActivity extends Activity {
                 || checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[]{Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO}, 2);
         }
-        String url = prefs.getString("url", null);
-        if (url == null) askAddress(); else web.loadUrl(url);
+        web.loadUrl(SERVER);
     }
 
     private boolean sameServer(Uri u) {
-        Uri mine = Uri.parse(prefs.getString("url", ""));
+        Uri mine = Uri.parse(SERVER);
         return u != null && "https".equals(u.getScheme()) && u.getAuthority() != null
                 && u.getAuthority().equals(mine.getAuthority());
     }
 
-    private void askAddress() {
-        final EditText input = new EditText(this);
-        input.setHint("https://");
-        input.setText(prefs.getString("url", "https://"));
+    private void showOffline() {
         new AlertDialog.Builder(this)
-                .setTitle("Адрес сервера")
-                .setView(input)
+                .setTitle("Нет связи")
+                .setMessage("Проверьте интернет и попробуйте ещё раз.")
                 .setCancelable(false)
-                .setPositiveButton("Подключиться", (d, w) -> {
-                    String url = input.getText().toString().trim();
-                    if (!url.startsWith("https://")) { askAddress(); return; }
-                    prefs.edit().putString("url", url).apply();
-                    web.loadUrl(url);
-                })
+                .setPositiveButton("Повторить", (d, w) -> web.loadUrl(SERVER))
                 .show();
     }
 
