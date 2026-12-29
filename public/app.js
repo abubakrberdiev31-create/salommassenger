@@ -197,7 +197,7 @@ function longPress(el, action) {
   const cancel = () => clearTimeout(timer);
   el.addEventListener('pointerdown', e => {
     fired = false; x = e.clientX; y = e.clientY; cancel();
-    if (e.button === 0) timer = setTimeout(() => { fired = true; navigator.vibrate?.(40); action(); }, 2000);
+    if (e.button === 0) timer = setTimeout(() => { fired = true; navigator.vibrate?.(40); action(); }, 500);
   });
   el.addEventListener('pointermove', e => { if (Math.hypot(e.clientX - x, e.clientY - y) > 12) cancel(); });
   for (const t of ['pointerup', 'pointercancel', 'pointerleave']) el.addEventListener(t, cancel);
