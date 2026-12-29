@@ -218,6 +218,12 @@ const api = {
     push(me.phone, 'message', { ...m, name: db.users[to].name });
     return m;
   },
+  async 'POST /api/typing'(req) {
+    const me = auth(req); const b = await json(req); const to = normPhone(b.to);
+    limit('typing:' + me.phone, 60, 60000);
+    if (to && to !== me.phone && db.users[to]) push(to, 'typing', { from: me.phone, stop: !!b.stop });
+    return {};
+  },
   async 'POST /api/react'(req) {
     const me = auth(req); const b = await json(req); const m = myMessage(me, b.id);
     const emoji = String(b.emoji || '');

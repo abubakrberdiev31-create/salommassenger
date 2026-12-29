@@ -260,6 +260,13 @@ function openChat(p) {
     reply: m => { reset(); reply = m; showStrip('Ответ', m); },
     edit: m => { reset(); editing = m; input.value = m.text; showStrip('Изменение', m); }
   };
+  let typedAt = 0;
+  input.oninput = () => {
+    const stop = !input.value.trim();
+    if (!stop && Date.now() - typedAt < 2000) return;
+    typedAt = stop ? 0 : Date.now();
+    api('typing', { to: p, stop }).catch(() => {});
+  };
   input.onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendText(); } };
   const idle = () => bar.replaceChildren(input,
     btn('🎤', () => record(p, 'voice', bar, idle), '', 'Голосовое'),
@@ -512,6 +519,22 @@ async function onSignal(s) {
   if (s.type === 'end') { toast('Звонок завершён'); endCall(); }
 }
 
+// ---------- «печатает…» ----------
+let typingTimer;
+function showTyping(on) {
+  clearTimeout(typingTimer);
+  const box = document.querySelector('#chat .msgs'); if (!box) return;
+  let dots = box.querySelector('.typing');
+  if (!on) return dots?.remove();
+  if (!dots) {
+    const atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
+    dots = h('div', { className: 'typing', role: 'status', 'aria-label': 'Печатает' }, h('i'), h('i'), h('i'));
+    box.append(dots);
+    if (atEnd) box.scrollTop = box.scrollHeight;
+  }
+  typingTimer = setTimeout(() => dots.remove(), 4000);
+}
+
 // ---------- в сети / был(-а) ----------
 function seenText(p) {
   if (p.online) return 'в сети';
@@ -557,6 +580,10 @@ function connect() {
     for (const m of S.messages) if (m.to === S.me.phone && !m.read && m.from !== chat) unread[m.from] = (unread[m.from] || 0) + 1;
     redraw(id);
   });
+  es.addEventListener('typing', e => {
+    const t = JSON.parse(e.data);
+    if (chat === t.from) showTyping(!t.stop);
+  });
   es.addEventListener('read', e => {
     const ids = new Set(JSON.parse(e.data).ids);
     for (const m of S.messages) if (ids.has(m.id)) {
@@ -571,7 +598,8 @@ function connect() {
     if (S.messages.some(x => x.id === m.id)) return;
     S.messages.push(m); S.names[peer] = m.name;
     const box = chat === peer && document.querySelector('#chat .msgs');
-    if (box) { box.append(bubble(m)); box.scrollTop = box.scrollHeight; markRead(); if (wide()) home(); }
+    if (box) { if (m.from === peer) showTyping(false);
+      box.insertBefore(bubble(m), box.querySelector('.typing')); box.scrollTop = box.scrollHeight; markRead(); if (wide()) home(); }
     else { if (m.from !== S.me.phone) { unread[peer] = (unread[peer] || 0) + 1; toast('Новое сообщение: ' + nameOf(peer)); } if (!chat) home(); }
   });
 }
