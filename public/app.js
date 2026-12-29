@@ -267,13 +267,14 @@ function openChat(p) {
     btn('➤', sendText, 'send', 'Отправить'));
   idle();
   $layer.replaceChildren(h('div', { className: 'screen', id: 'chat' },
-    h('header', {}, btn('‹', closeChat, '', 'Назад'), ava(p, nameOf(p)), h('h1', {}, nameOf(p)),
+    h('header', {}, btn('‹', closeChat, '', 'Назад'), ava(p, nameOf(p)), h('div', { className: 'title' }, h('h1', {}, nameOf(p)), h('small', { className: 'seen' })),
       btn('📞', () => startCall(p, false), '', 'Аудиозвонок'), btn('📹', () => startCall(p, true), '', 'Видеозвонок')),
     msgs, strip, bar));
   msgs.onscroll = msgs.onclick = () => unselect();
   for (const m of S.messages) if (m.from === p || m.to === p) msgs.append(bubble(m));
   msgs.scrollTop = msgs.scrollHeight;
   markRead();
+  presence();
 }
 function closeChat() { unselect(); stopRecord(false); chat = null; $layer.replaceChildren(); home(); }
 function bubble(m) {
@@ -511,6 +512,27 @@ async function onSignal(s) {
   if (s.type === 'end') { toast('Звонок завершён'); endCall(); }
 }
 
+// ---------- в сети / был(-а) ----------
+function seenText(p) {
+  if (p.online) return 'в сети';
+  if (!p.lastSeen) return '';
+  const d = new Date(p.lastSeen), today = new Date(), yesterday = new Date(Date.now() - 86400000);
+  const date = d.toDateString() === today.toDateString() ? 'сегодня'
+    : d.toDateString() === yesterday.toDateString() ? 'вчера' : d.toLocaleDateString('ru', { day: 'numeric', month: 'long' });
+  return `был(-а) ${date} в ${hm(p.lastSeen)}`;
+}
+async function presence() {
+  if (!S) return;
+  const watch = chat;
+  try {
+    const p = await api('presence', { client, visible: !document.hidden, watch });
+    const line = document.querySelector('#chat .seen');
+    if (line && chat === watch) line.textContent = seenText(p);
+  } catch {} // нет связи — попробуем в следующий раз
+}
+setInterval(() => { if (!document.hidden) presence(); }, 10000);
+document.addEventListener('visibilitychange', presence);
+
 // ---------- запуск и события ----------
 async function refresh() {
   S = await api('state'); unread = {};
@@ -555,6 +577,6 @@ function connect() {
 }
 async function start() {
   try { S = await api('state'); } catch (e) { if (e.status === 401) return authScreen(); return toast(e.message); }
-  home(); connect();
+  home(); connect(); presence();
 }
 start();

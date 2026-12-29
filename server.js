@@ -96,7 +96,22 @@ function changed(m) {
   for (const p of [m.from, m.to]) if (!hidden?.includes(p)) push(p, 'update', data);
 }
 
+// «В сети»: открытое приложение отмечается каждые 10 секунд.
+const active = new Map(); // phone -> Map(client, time)
+const isOnline = phone => [...(active.get(phone)?.values() || [])].some(t => Date.now() - t < 25000);
+
 const api = {
+  async 'POST /api/presence'(req) {
+    const me = auth(req); const b = await json(req);
+    const mine = active.get(me.phone) || new Map(); active.set(me.phone, mine);
+    const key = String(b.client).slice(0, 40);
+    if (b.visible) { if (mine.size < 20) mine.set(key, Date.now()); me.lastSeen = Date.now(); save(); }
+    else if (mine.delete(key)) { me.lastSeen = Date.now(); save(); }
+    // время видят только те, кому человек сам писал или кого добавил в контакты
+    const other = db.users[normPhone(b.watch)];
+    if (!other || !(Object.hasOwn(other.contacts, me.phone) || db.messages.some(m => m.from === other.phone && m.to === me.phone))) return {};
+    return { phone: other.phone, online: isOnline(other.phone), lastSeen: other.lastSeen };
+  },
   async 'POST /api/register'(req, res) {
     limit('reg:' + req.socket.remoteAddress, 30, 3600000);
     const b = await json(req); const phone = normPhone(b.phone); const name = clean(b.name, 40);
