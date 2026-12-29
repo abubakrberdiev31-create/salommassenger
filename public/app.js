@@ -28,7 +28,34 @@ async function upload(blob) {
   return j.id;
 }
 const nameOf = p => S.contacts.find(c => c.phone === p)?.name || S.names[p] || p;
-const ava = (name, ring) => h('div', { className: 'ava' + (ring ? ' ring' : '') }, [...name][0].toUpperCase());
+const ava = (phone, name, ring) => h('div', { className: 'ava' + (ring ? ' ring' : '') },
+  S.avatars[phone] ? h('img', { src: '/media/' + S.avatars[phone], alt: '' }) : [...name][0].toUpperCase());
+
+// ---------- профиль и аватарка ----------
+// Обрезаем фото по центру в квадрат и уменьшаем, чтобы быстро грузилось.
+async function squarePhoto(file) {
+  const img = await createImageBitmap(file, { imageOrientation: 'from-image' }).catch(() => { throw new Error('Не получилось открыть это фото'); });
+  const side = Math.min(img.width, img.height), c = h('canvas', { width: 320, height: 320 });
+  c.getContext('2d').drawImage(img, (img.width - side) / 2, (img.height - side) / 2, side, side, 0, 0, 320, 320);
+  return new Promise(ok => c.toBlob(ok, 'image/jpeg', 0.85));
+}
+function profile() {
+  const close = () => $layer.replaceChildren();
+  const set = async media => { await api('avatar', { media }); await refresh(); profile(); };
+  const file = h('input', { type: 'file', accept: 'image/*', hidden: true });
+  file.onchange = guard(async () => {
+    if (!file.files[0]) return;
+    toast('Загружаем фото…');
+    await set(await upload(await squarePhoto(file.files[0])));
+    toast('Фото сохранено');
+  });
+  const pic = ava(S.me.phone, S.me.name); pic.classList.add('big');
+  $layer.replaceChildren(h('div', { className: 'screen' },
+    h('header', {}, btn('‹', close, '', 'Назад'), h('h1', {}, 'Мой профиль')),
+    h('main', {}, h('div', { className: 'pad profile' }, pic, h('h2', {}, S.me.name), h('p', {}, S.me.phone), file,
+      btn(S.avatars[S.me.phone] ? 'Изменить фото' : 'Поставить фото', () => file.click(), 'btn'),
+      S.avatars[S.me.phone] && btn('Удалить фото', guard(() => set(null)), 'btn alt')))));
+}
 const hm = t => new Date(t).toLocaleTimeString('ru', { hour: '2-digit', minute: '2-digit' });
 
 // ---------- вход ----------
@@ -57,6 +84,7 @@ function home() {
   const typed = [...$app.querySelectorAll('main input, main textarea')].map(i => i.value);
   const same = $app.dataset.tab === tab; $app.dataset.tab = tab;
   $app.replaceChildren(h('header', {}, h('img', { src: LOGO, alt: '', className: 'mini' }), h('h1', {}, tab === 'chats' ? 'SalomMassenger' : titles[tab]), btn('⎋', guard(logout), '', 'Выйти')), main, nav);
+  $app.querySelector('header h1').after(btn(ava(S.me.phone, S.me.name), profile, 'me-ava', 'Мой профиль'));
   if (same) main.querySelectorAll('input, textarea').forEach((i, n) => { if (i.type !== 'file') i.value = typed[n] || ''; });
 }
 async function logout() {
@@ -69,7 +97,7 @@ function renderChats(main) {
   const list = Object.entries(last).sort((a, b) => b[1].time - a[1].time);
   if (!list.length) main.append(h('p', { className: 'empty' }, 'Пока нет чатов. Откройте «Контакты», добавьте номер и напишите.'));
   for (const [p, m] of list) main.append(h('button', { className: 'row', onclick: () => openChat(p) },
-    ava(nameOf(p)),
+    ava(p, nameOf(p)),
     h('div', { className: 'grow' }, h('b', {}, nameOf(p)), h('small', {}, m.type === 'text' ? m.text : m.type === 'voice' ? '🎤 Голосовое' : '⭕ Кружок')),
     unread[p] ? h('span', { className: 'badge' }, String(unread[p])) : h('small', {}, hm(m.time))));
 }
@@ -82,7 +110,7 @@ function renderContacts(main) {
     await refresh();
   }), 'btn'), h('small', {}, 'Ваш номер: ' + S.me.phone)));
   for (const c of [...S.contacts].sort((a, b) => a.name.localeCompare(b.name)))
-    main.append(h('div', { className: 'row' }, ava(c.name),
+    main.append(h('div', { className: 'row' }, ava(c.phone, c.name),
       h('div', { className: 'grow' }, h('b', {}, c.name), h('small', {}, c.phone + (c.registered ? '' : ' · не в приложении'))),
       c.registered ? btn('💬', () => openChat(c.phone), '', 'Написать') : btn('Пригласить', guard(async () => {
         await navigator.clipboard.writeText(location.origin); toast('Ссылка скопирована — отправьте другу');
@@ -108,7 +136,7 @@ function renderStatuses(main) {
   for (const s of S.statuses) (by[s.from] ||= []).push(s);
   for (const [p, list] of Object.entries(by).sort((a, b) => (b[0] === S.me.phone) - (a[0] === S.me.phone)))
     main.append(h('button', { className: 'row', onclick: () => viewStatus(list, 0) },
-      ava(p === S.me.phone ? S.me.name : nameOf(p), true),
+      ava(p, p === S.me.phone ? S.me.name : nameOf(p), true),
       h('div', { className: 'grow' }, h('b', {}, p === S.me.phone ? 'Мой статус' : nameOf(p)), h('small', {}, `${list.length} · ${hm(list.at(-1).time)}`))));
 }
 function viewStatus(list, i) {
@@ -158,7 +186,7 @@ function openChat(p) {
     btn('➤', sendText, 'send', 'Отправить'));
   idle();
   $layer.replaceChildren(h('div', { className: 'screen', id: 'chat' },
-    h('header', {}, btn('‹', closeChat, '', 'Назад'), h('h1', {}, nameOf(p)),
+    h('header', {}, btn('‹', closeChat, '', 'Назад'), ava(p, nameOf(p)), h('h1', {}, nameOf(p)),
       btn('📞', () => startCall(p, false), '', 'Аудиозвонок'), btn('📹', () => startCall(p, true), '', 'Видеозвонок')),
     msgs, strip, bar));
   msgs.onscroll = msgs.onclick = () => unselect();
@@ -246,7 +274,7 @@ function forward(mid) {
   sheet.append(h('header', {}, btn('✕', () => sheet.remove(), '', 'Закрыть'), h('h1', {}, 'Переслать кому?')),
     h('main', {}, people.size ? [...people].map(([p, name]) => h('button', { className: 'row', onclick: guard(async () => {
       sheet.remove(); await api('forward', { id: mid, to: p }); toast('Переслано: ' + name);
-    }) }, ava(name), h('b', {}, name))) : h('p', { className: 'empty' }, 'Сначала добавьте контакт.')));
+    }) }, ava(p, name), h('b', {}, name))) : h('p', { className: 'empty' }, 'Сначала добавьте контакт.')));
   $layer.append(sheet);
 }
 // сообщение изменили, удалили или поставили реакцию

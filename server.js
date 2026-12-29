@@ -130,7 +130,24 @@ const api = {
     const names = {};
     for (const m of messages) { const p = m.from === me.phone ? m.to : m.from; names[p] = db.users[p].name; }
     const statuses = db.statuses.filter(s => canSeeStatus(me.phone, s)).map(s => ({ ...s, name: db.users[s.from].name }));
-    return { me: pub(me), contacts, messages, statuses, names };
+    const avatars = {};
+    for (const p of [me.phone, ...Object.keys(me.contacts), ...Object.keys(names), ...statuses.map(s => s.from)])
+      if (db.users[p]?.avatar) avatars[p] = db.users[p].avatar;
+    return { me: pub(me), contacts, messages, statuses, names, avatars };
+  },
+  async 'POST /api/avatar'(req) {
+    const me = auth(req); const b = await json(req); const old = me.avatar;
+    if (b.media) me.avatar = ownMedia(me, b.media, ['image']); else delete me.avatar;
+    if (old && old !== me.avatar && !db.statuses.some(s => s.media === old)) {
+      delete db.media[old]; fs.rmSync(path.join(MEDIA, old), { force: true });
+    }
+    save();
+    // обновить экран у всех, кто сейчас в сети и знает меня
+    for (const phone of streams.keys())
+      if (phone === me.phone || Object.hasOwn(db.users[phone].contacts, me.phone)
+        || db.messages.some(m => (m.from === me.phone && m.to === phone) || (m.to === me.phone && m.from === phone)))
+        push(phone, 'refresh', {});
+    return {};
   },
   async 'POST /api/contacts'(req) {
     const me = auth(req); const b = await json(req); const phone = normPhone(b.phone);
@@ -261,6 +278,7 @@ function media(req, res, mid) {
   const me = auth(req);
   const m = Object.hasOwn(db.media, mid) && db.media[mid];
   const allowed = m && (m.owner === me.phone
+    || Object.values(db.users).some(u => u.avatar === mid)
     || db.messages.some(x => x.media === mid && (x.to === me.phone || x.from === me.phone))
     || db.statuses.some(s => s.media === mid && canSeeStatus(me.phone, s)));
   if (!allowed) throw new Fail(404, 'Не найдено');
