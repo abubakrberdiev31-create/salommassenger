@@ -1,0 +1,345 @@
+const $app = document.getElementById('app'), $layer = document.getElementById('layer'), $call = document.getElementById('call');
+const LOGO = '/icon-192.png';
+const wide = () => matchMedia('(min-width: 800px)').matches;
+const client = Math.random().toString(36).slice(2);
+let S = null, tab = 'chats', chat = null, es = null, unread = {}, rec = null, call = null;
+
+// Все тексты вставляются только как текст (не HTML) — защита от XSS.
+function h(tag, props = {}, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) k in e ? e[k] = v : e.setAttribute(k, v);
+  e.append(...kids.flat().filter(k => k !== null && k !== false && k !== undefined));
+  return e;
+}
+const btn = (label, onclick, cls = '', title = '') => h('button', { type: 'button', className: cls, onclick, title: title || label, 'aria-label': title || label }, label);
+let toastT;
+function toast(t) { const e = document.getElementById('toast'); e.textContent = t; e.style.display = 'block'; clearTimeout(toastT); toastT = setTimeout(() => e.style.display = 'none', 3500); }
+async function api(url, data) {
+  const r = await fetch('/api/' + url, data ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) } : {});
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw Object.assign(new Error(j.error || 'Ошибка сети'), { status: r.status });
+  return j;
+}
+const guard = fn => async (...a) => { try { await fn(...a); } catch (e) { toast(e.message); } };
+async function upload(blob) {
+  const r = await fetch('/api/upload', { method: 'POST', headers: { 'Content-Type': blob.type.split(';')[0] }, body: blob });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || 'Не удалось загрузить');
+  return j.id;
+}
+const nameOf = p => S.contacts.find(c => c.phone === p)?.name || S.names[p] || p;
+const ava = (name, ring) => h('div', { className: 'ava' + (ring ? ' ring' : '') }, [...name][0].toUpperCase());
+const hm = t => new Date(t).toLocaleTimeString('ru', { hour: '2-digit', minute: '2-digit' });
+
+// ---------- вход ----------
+function authScreen() {
+  const name = h('input', { placeholder: 'Ваше имя (для регистрации)', autocomplete: 'name' });
+  const phone = h('input', { placeholder: 'Номер: +992 90 123 4567', type: 'tel', autocomplete: 'tel' });
+  const pw = h('input', { placeholder: 'Пароль (минимум 6 символов)', type: 'password' });
+  const go = url => guard(async () => { await api(url, { name: name.value, phone: phone.value, password: pw.value }); await start(); });
+  $app.replaceChildren(h('main', {}, h('div', { className: 'pad auth' },
+    h('img', { src: LOGO, alt: '', className: 'logo' }), h('h2', {}, 'SalomMassenger'), phone, pw, name,
+    btn('Войти', go('login'), 'btn'), btn('Зарегистрироваться', go('register'), 'btn alt'))));
+}
+
+// ---------- главный экран ----------
+function home() {
+  const titles = { chats: 'Чаты', status: 'Статусы', contacts: 'Контакты' };
+  const main = h('main');
+  if (tab === 'chats') renderChats(main);
+  if (tab === 'status') renderStatuses(main);
+  if (tab === 'contacts') renderContacts(main);
+  const total = Object.values(unread).reduce((a, b) => a + b, 0);
+  const nav = h('nav', {}, [['chats', '💬'], ['status', '⭕'], ['contacts', '👥']].map(([k, i]) =>
+    h('button', { className: tab === k ? 'on' : '', onclick: () => { tab = k; home(); } },
+      h('span', {}, i), titles[k] + (k === 'chats' && total ? ` (${total})` : ''))));
+  // не стирать набранное в контактах или статусе при входящих событиях
+  const typed = [...$app.querySelectorAll('main input, main textarea')].map(i => i.value);
+  const same = $app.dataset.tab === tab; $app.dataset.tab = tab;
+  $app.replaceChildren(h('header', {}, h('img', { src: LOGO, alt: '', className: 'mini' }), h('h1', {}, tab === 'chats' ? 'SalomMassenger' : titles[tab]), btn('⎋', guard(logout), '', 'Выйти')), main, nav);
+  if (same) main.querySelectorAll('input, textarea').forEach((i, n) => { if (i.type !== 'file') i.value = typed[n] || ''; });
+}
+async function logout() {
+  if (!confirm('Выйти из аккаунта?')) return;
+  if (call) hangup(); await api('logout', {}); es.close(); location.reload();
+}
+function renderChats(main) {
+  const last = {};
+  for (const m of S.messages) last[m.from === S.me.phone ? m.to : m.from] = m;
+  const list = Object.entries(last).sort((a, b) => b[1].time - a[1].time);
+  if (!list.length) main.append(h('p', { className: 'empty' }, 'Пока нет чатов. Откройте «Контакты», добавьте номер и напишите.'));
+  for (const [p, m] of list) main.append(h('button', { className: 'row', onclick: () => openChat(p) },
+    ava(nameOf(p)),
+    h('div', { className: 'grow' }, h('b', {}, nameOf(p)), h('small', {}, m.type === 'text' ? m.text : m.type === 'voice' ? '🎤 Голосовое' : '⭕ Кружок')),
+    unread[p] ? h('span', { className: 'badge' }, String(unread[p])) : h('small', {}, hm(m.time))));
+}
+function renderContacts(main) {
+  const name = h('input', { placeholder: 'Имя' }), phone = h('input', { placeholder: 'Номер: +992…', type: 'tel' });
+  main.append(h('div', { className: 'pad' }, name, phone, btn('Добавить контакт', guard(async () => {
+    const c = await api('contacts', { name: name.value, phone: phone.value });
+    name.value = phone.value = '';
+    toast(c.registered ? 'Контакт добавлен' : 'Добавлен. Этот человек ещё не зарегистрирован.');
+    await refresh();
+  }), 'btn'), h('small', {}, 'Ваш номер: ' + S.me.phone)));
+  for (const c of [...S.contacts].sort((a, b) => a.name.localeCompare(b.name)))
+    main.append(h('div', { className: 'row' }, ava(c.name),
+      h('div', { className: 'grow' }, h('b', {}, c.name), h('small', {}, c.phone + (c.registered ? '' : ' · не в приложении'))),
+      c.registered ? btn('💬', () => openChat(c.phone), '', 'Написать') : btn('Пригласить', guard(async () => {
+        await navigator.clipboard.writeText(location.origin); toast('Ссылка скопирована — отправьте другу');
+      })),
+      btn('✕', guard(async () => { if (confirm(`Удалить ${c.name}?`)) { await api('contacts/delete', { phone: c.phone }); await refresh(); } }), '', 'Удалить')));
+}
+
+// ---------- статусы ----------
+function renderStatuses(main) {
+  const text = h('textarea', { placeholder: 'Что нового?', rows: 2, maxLength: 700 });
+  const file = h('input', { type: 'file', accept: 'image/*,video/*' });
+  const publish = btn('Опубликовать на 24 часа', guard(async () => {
+    publish.disabled = true;
+    try {
+      const media = file.files[0] ? await upload(file.files[0]) : null;
+      await api('status', { text: text.value, media });
+      text.value = ''; file.value = ''; toast('Статус опубликован'); await refresh();
+    } finally { publish.disabled = false; }
+  }), 'btn');
+  main.append(h('div', { className: 'pad' }, text, file, publish,
+    h('small', {}, 'Ваши статусы видят только люди из ваших контактов.')));
+  const by = {};
+  for (const s of S.statuses) (by[s.from] ||= []).push(s);
+  for (const [p, list] of Object.entries(by).sort((a, b) => (b[0] === S.me.phone) - (a[0] === S.me.phone)))
+    main.append(h('button', { className: 'row', onclick: () => viewStatus(list, 0) },
+      ava(p === S.me.phone ? S.me.name : nameOf(p), true),
+      h('div', { className: 'grow' }, h('b', {}, p === S.me.phone ? 'Мой статус' : nameOf(p)), h('small', {}, `${list.length} · ${hm(list.at(-1).time)}`))));
+}
+function viewStatus(list, i) {
+  stopRecord(false); chat = null;
+  const s = list[i];
+  if (!s) return $layer.replaceChildren();
+  const media = s.media && (s.kind === 'image' ? h('img', { src: '/media/' + s.media, alt: 'Статус' })
+    : h('video', { src: '/media/' + s.media, autoplay: true, controls: true, playsInline: true }));
+  $layer.replaceChildren(h('div', { className: 'screen viewer' },
+    h('div', { className: 'top' }, h('b', {}, `${s.from === S.me.phone ? 'Мой статус' : nameOf(s.from)} · ${hm(s.time)}`),
+      h('span', {}, s.from === S.me.phone && btn('🗑', guard(async () => { await api('status/delete', { id: s.id }); $layer.replaceChildren(); await refresh(); }), '', 'Удалить'),
+        btn('✕', () => $layer.replaceChildren(), '', 'Закрыть'))),
+    media, s.text && h('p', {}, s.text),
+    btn(i + 1 < list.length ? 'Дальше ›' : 'Закрыть', () => viewStatus(list, i + 1))));
+}
+
+// ---------- чат ----------
+function openChat(p) {
+  stopRecord(false); chat = p; delete unread[p];
+  if (wide()) home(); // слева список, справа чат
+  const msgs = h('div', { className: 'msgs' });
+  const input = h('textarea', { placeholder: 'Сообщение', rows: 1, maxLength: 4000 });
+  const bar = h('div', { className: 'bar' });
+  const sendText = guard(async () => {
+    const text = input.value.trim(); if (!text) return;
+    input.value = '';
+    try { await api('send', { to: p, type: 'text', text }); } catch (e) { input.value = text; throw e; }
+  });
+  input.onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendText(); } };
+  const idle = () => bar.replaceChildren(input,
+    btn('🎤', () => record(p, 'voice', bar, idle), '', 'Голосовое'),
+    btn('⭕', () => record(p, 'circle', bar, idle), '', 'Кружок до 20 секунд'),
+    btn('➤', sendText, 'send', 'Отправить'));
+  idle();
+  $layer.replaceChildren(h('div', { className: 'screen', id: 'chat' },
+    h('header', {}, btn('‹', closeChat, '', 'Назад'), h('h1', {}, nameOf(p)),
+      btn('📞', () => startCall(p, false), '', 'Аудиозвонок'), btn('📹', () => startCall(p, true), '', 'Видеозвонок')),
+    msgs, bar));
+  for (const m of S.messages) if (m.from === p || m.to === p) msgs.append(bubble(m));
+  msgs.scrollTop = msgs.scrollHeight;
+  markRead();
+}
+function closeChat() { stopRecord(false); chat = null; $layer.replaceChildren(); home(); }
+function bubble(m) {
+  let content;
+  if (m.type === 'text') content = m.text;
+  else if (m.type === 'voice') content = h('audio', { src: '/media/' + m.media, controls: true, preload: 'metadata' });
+  else {
+    const v = h('video', { src: '/media/' + m.media + '#t=0.1', playsInline: true, preload: 'metadata' });
+    v.onclick = () => v.paused ? v.play() : v.pause();
+    content = v;
+  }
+  const mine = m.from === S.me.phone;
+  return h('div', { className: `msg ${mine ? 'me' : ''} ${m.type}` }, content, h('time', {}, hm(m.time), mine && ticks(m)));
+}
+// ✓ отправлено, ✓✓ прочитано
+function ticks(m) {
+  const t = h('span', { className: 'ticks' + (m.read ? ' read' : ''), title: m.read ? 'Прочитано' : 'Отправлено' }, m.read ? '✓✓' : '✓');
+  t.dataset.id = m.id; return t;
+}
+function markRead() {
+  if (!chat || document.hidden || !S.messages.some(m => m.from === chat && !m.read)) return;
+  api('read', { from: chat }).catch(() => {});
+}
+document.addEventListener('visibilitychange', markRead);
+
+// ---------- голосовые и кружки ----------
+async function record(to, type, bar, idle) {
+  if (rec) return;
+  const circle = type === 'circle';
+  rec = { pending: true };
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: circle && { facingMode: 'user', width: 480, height: 480 } });
+  } catch { rec = null; return toast('Нет доступа к микрофону или камере. Нужен HTTPS и разрешение.'); }
+  if (!rec || chat !== to) { stream.getTracks().forEach(t => t.stop()); rec = null; return; }
+  const want = circle ? ['video/mp4', 'video/webm'] : ['audio/mp4', 'audio/webm'];
+  const mimeType = want.find(t => MediaRecorder.isTypeSupported(t));
+  const mr = new MediaRecorder(stream, { mimeType, videoBitsPerSecond: 800000, audioBitsPerSecond: 64000 });
+  const chunks = [], max = circle ? 20 : 300, began = Date.now();
+  const label = h('span', { className: 'rec' });
+  const preview = circle && h('video', { className: 'preview', muted: true, autoplay: true, playsInline: true, srcObject: stream });
+  const tick = () => {
+    const sec = Math.floor((Date.now() - began) / 1000);
+    label.textContent = `● ${sec} / ${max} сек`;
+    if (sec >= max) stopRecord(true); // кружок сам отправляется на 20-й секунде
+  };
+  rec = { mr, send: false, timer: setInterval(tick, 200) };
+  const me = rec;
+  mr.ondataavailable = e => chunks.push(e.data);
+  mr.onstop = guard(async () => {
+    clearInterval(me.timer); stream.getTracks().forEach(t => t.stop());
+    preview && preview.remove(); rec = null; idle();
+    if (!me.send) return;
+    const media = await upload(new Blob(chunks, { type: mimeType.split(';')[0] }));
+    await api('send', { to, type, media });
+  });
+  bar.replaceChildren(btn('🗑', () => stopRecord(false), '', 'Отменить'), label, btn('➤', () => stopRecord(true), 'send', 'Отправить'));
+  preview && document.getElementById('chat').append(preview);
+  mr.start(); tick();
+}
+function stopRecord(send) {
+  if (!rec) return;
+  if (rec.pending) { rec = null; return; }
+  rec.send = send;
+  if (rec.mr.state !== 'inactive') rec.mr.stop();
+}
+
+// ---------- звонки (WebRTC) ----------
+// Для звонков через мобильные сети добавьте сюда свой TURN-сервер (см. README).
+const ICE = { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] };
+const signal = (c, type, data) => api('signal', { to: c.peer, type, data, callId: c.id, video: c.video, client });
+let ringer;
+function ring(on) {
+  clearInterval(ringer);
+  if (!on) return;
+  const beep = () => { try { const a = ring.ctx ||= new AudioContext(), o = a.createOscillator(), g = a.createGain(); g.gain.value = .08; o.frequency.value = 520; o.connect(g).connect(a.destination); o.start(); o.stop(a.currentTime + .6); } catch {} navigator.vibrate?.(500); };
+  beep(); ringer = setInterval(beep, 1800);
+}
+async function setupPeer(c) {
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: c.video && { facingMode: 'user' } });
+  if (call !== c) { stream.getTracks().forEach(t => t.stop()); throw new Error('Звонок завершён'); }
+  c.stream = stream;
+  c.pc = new RTCPeerConnection(ICE);
+  stream.getTracks().forEach(t => c.pc.addTrack(t, stream));
+  c.remote = new MediaStream();
+  c.pc.ontrack = e => { c.remote.addTrack(e.track); callScreen(); };
+  c.pc.onicecandidate = e => e.candidate && signal(c, 'ice', e.candidate).catch(() => {});
+  c.pc.onconnectionstatechange = () => {
+    if (call !== c) return;
+    if (c.pc.connectionState === 'connected') { c.state = 'talk'; clearTimeout(c.timeout); callScreen(); }
+    if (c.pc.connectionState === 'failed') { toast('Связь не установилась (возможно, нужен TURN-сервер)'); hangup(); }
+  };
+}
+async function addIce(c) { while (c.pc?.remoteDescription && c.ice.length) await c.pc.addIceCandidate(c.ice.shift()).catch(() => {}); }
+async function startCall(peer, video) {
+  if (call) return;
+  stopRecord(false);
+  const c = call = { id: client + Date.now(), peer, video, state: 'out', ice: [], name: nameOf(peer) };
+  callScreen();
+  try {
+    await setupPeer(c);
+    await c.pc.setLocalDescription(await c.pc.createOffer());
+    const r = await signal(c, 'offer', c.pc.localDescription);
+    if (!r.online) { toast('Пользователь сейчас не в сети'); return endCall(); }
+    c.timeout = setTimeout(() => { if (call === c) { toast('Нет ответа'); hangup(); } }, 40000);
+    callScreen();
+  } catch (e) { if (call === c) { toast(e.name === 'NotAllowedError' ? 'Разрешите доступ к микрофону и камере' : e.message); hangup(); } }
+}
+async function accept() {
+  const c = call; c.state = 'connecting'; ring(false); clearTimeout(c.timeout); callScreen();
+  try {
+    await setupPeer(c);
+    await c.pc.setRemoteDescription(c.offer);
+    await c.pc.setLocalDescription(await c.pc.createAnswer());
+    await signal(c, 'answer', c.pc.localDescription);
+    await addIce(c);
+    callScreen();
+  } catch (e) { if (call === c) { toast('Не удалось ответить: проверьте доступ к микрофону и камере'); hangup(); } }
+}
+function hangup() { if (call) signal(call, 'end').catch(() => {}); endCall(); }
+function endCall() {
+  if (!call) return;
+  clearTimeout(call.timeout); ring(false);
+  call.stream?.getTracks().forEach(t => t.stop()); call.pc?.close();
+  call = null; $call.replaceChildren();
+}
+function toggle(kind) { const t = call.stream?.getTracks().find(t => t.kind === kind); if (t) t.enabled = !t.enabled; callScreen(); }
+function callScreen() {
+  const c = call; if (!c) return;
+  const on = k => c.stream?.getTracks().find(t => t.kind === k)?.enabled !== false;
+  const text = { out: 'Звоним…', in: c.video ? 'Входящий видеозвонок' : 'Входящий аудиозвонок', connecting: 'Соединяем…', talk: 'Разговор' }[c.state];
+  const vid = (cls, src, muted) => h('video', { className: cls, autoplay: true, playsInline: true, muted, srcObject: src });
+  $call.replaceChildren(
+    ...[c.remote && vid('remote', c.remote, false), c.video && c.stream && vid('local', c.stream, true)].filter(Boolean),
+    h('div', { className: 'info' }, h('h2', {}, c.name), h('p', {}, text)),
+    h('div', { className: 'ctl' }, c.state === 'in'
+      ? [btn('✕', hangup, 'no', 'Отклонить'), btn('📞', accept, 'yes', 'Ответить')]
+      : [btn(on('audio') ? '🎤' : '🔇', () => toggle('audio'), '', 'Микрофон'),
+         c.video && btn(on('video') ? '📹' : '🚫', () => toggle('video'), '', 'Камера'),
+         btn('✕', hangup, 'no', 'Завершить')].filter(Boolean)));
+}
+async function onSignal(s) {
+  if (s.type === 'offer') {
+    if (call) return void api('signal', { to: s.from, type: 'busy', callId: s.callId, client }).catch(() => {});
+    stopRecord(false);
+    call = { id: s.callId, peer: s.from, video: s.video, state: 'in', offer: s.data, ice: [], name: nameOf(s.from) === s.from ? `${s.name} (${s.from})` : nameOf(s.from) };
+    const c = call; c.timeout = setTimeout(() => { if (call === c) endCall(); }, 42000);
+    ring(true); return callScreen();
+  }
+  const c = call;
+  if (!c || c.id !== s.callId || c.peer !== s.from) return;
+  if (s.type === 'answer') { c.state = 'connecting'; clearTimeout(c.timeout); await c.pc.setRemoteDescription(s.data); await addIce(c); callScreen(); }
+  if (s.type === 'ice') { c.ice.push(s.data); await addIce(c); }
+  if (s.type === 'busy') { toast('Абонент занят'); endCall(); }
+  if (s.type === 'end') { toast('Звонок завершён'); endCall(); }
+}
+
+// ---------- запуск и события ----------
+async function refresh() {
+  S = await api('state'); unread = {};
+  for (const m of S.messages) if (m.to === S.me.phone && !m.read && m.from !== chat) unread[m.from] = (unread[m.from] || 0) + 1;
+  if (!chat || wide()) home();
+}
+function connect() {
+  es?.close();
+  es = new EventSource('/api/events?client=' + client);
+  es.onopen = guard(async () => { await refresh(); if (chat && !rec) openChat(chat); });
+  es.addEventListener('refresh', guard(refresh));
+  es.addEventListener('signal', e => onSignal(JSON.parse(e.data)).catch(err => toast(err.message)));
+  es.addEventListener('taken', e => { if (call?.state === 'in' && call.id === JSON.parse(e.data).callId) endCall(); });
+  es.addEventListener('read', e => {
+    const ids = new Set(JSON.parse(e.data).ids);
+    for (const m of S.messages) if (ids.has(m.id)) {
+      m.read = true;
+      document.querySelector(`.ticks[data-id="${m.id}"]`)?.replaceWith(ticks(m));
+    }
+    if (!chat || wide()) home();
+  });
+  es.addEventListener('message', e => {
+    if (!e.data) return;
+    const m = JSON.parse(e.data), peer = m.from === S.me.phone ? m.to : m.from;
+    if (S.messages.some(x => x.id === m.id)) return;
+    S.messages.push(m); S.names[peer] = m.name;
+    const box = chat === peer && document.querySelector('#chat .msgs');
+    if (box) { box.append(bubble(m)); box.scrollTop = box.scrollHeight; markRead(); if (wide()) home(); }
+    else { if (m.from !== S.me.phone) { unread[peer] = (unread[peer] || 0) + 1; toast('Новое сообщение: ' + nameOf(peer)); } if (!chat) home(); }
+  });
+}
+async function start() {
+  try { S = await api('state'); } catch (e) { if (e.status === 401) return authScreen(); return toast(e.message); }
+  home(); connect();
+}
+start();

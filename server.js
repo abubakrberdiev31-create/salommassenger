@@ -1,0 +1,256 @@
+// Мессенджер: только стандартные модули Node.js, без npm install.
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+
+const PORT = process.env.PORT || 3000;
+const DATA = process.env.DATA_DIR || path.join(__dirname, 'data');
+const MEDIA = path.join(DATA, 'media');
+const DB = path.join(DATA, 'db.json');
+const DAY = 86400000;
+const MAX_FILE = 15 * 1024 * 1024;
+const MAX_USER_BYTES = 300 * 1024 * 1024;
+fs.mkdirSync(MEDIA, { recursive: true });
+
+let db = { users: {}, sessions: {}, messages: [], statuses: [], media: {} };
+if (fs.existsSync(DB)) db = JSON.parse(fs.readFileSync(DB, 'utf8'));
+
+let timer = null;
+function flush() {
+  clearTimeout(timer); timer = null;
+  fs.writeFileSync(DB + '.tmp', JSON.stringify(db));
+  fs.renameSync(DB + '.tmp', DB);
+}
+const save = () => { if (!timer) timer = setTimeout(flush, 300); };
+for (const s of ['SIGINT', 'SIGTERM']) process.on(s, () => { flush(); process.exit(0); });
+
+const id = () => crypto.randomBytes(16).toString('hex');
+const sha = s => crypto.createHash('sha256').update(s).digest('hex');
+const scrypt = (pw, salt) => new Promise((ok, no) =>
+  crypto.scrypt(pw, salt, 64, (e, k) => e ? no(e) : ok(k.toString('hex'))));
+const normPhone = p => { const d = String(p || '').replace(/\D/g, ''); return d.length >= 7 && d.length <= 15 ? '+' + d : null; };
+const clean = (s, n) => String(s || '').trim().slice(0, n);
+
+class Fail extends Error { constructor(code, msg) { super(msg); this.code = code; } }
+
+const streams = new Map(); // phone -> Set<{res, client}>
+function push(phone, event, data, exceptClient) {
+  for (const c of streams.get(phone) || [])
+    if (c.client !== exceptClient) c.res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+}
+setInterval(() => { for (const set of streams.values()) for (const c of set) c.res.write(': ping\n\n'); }, 25000).unref();
+
+const attempts = new Map();
+function limit(key, max, ms) {
+  const now = Date.now(); let a = attempts.get(key);
+  if (!a || now > a.until) attempts.set(key, a = { n: 0, until: now + ms });
+  if (++a.n > max) throw new Fail(429, 'Слишком много попыток. Подождите немного.');
+}
+
+function cookie(req) { const m = /(?:^|;\s*)sid=([a-f0-9]+)/.exec(req.headers.cookie || ''); return m ? m[1] : null; }
+function auth(req) {
+  const t = cookie(req); const phone = t && db.sessions[sha(t)];
+  if (!phone) throw new Fail(401, 'Нужен вход');
+  return db.users[phone];
+}
+function body(req, max) {
+  return new Promise((ok, no) => {
+    const parts = []; let size = 0;
+    req.on('data', d => { size += d.length; if (size > max) { no(new Fail(413, 'Файл слишком большой')); req.destroy(); } else parts.push(d); });
+    req.on('end', () => ok(Buffer.concat(parts)));
+    req.on('error', no);
+  });
+}
+async function json(req) {
+  if (!(req.headers['content-type'] || '').startsWith('application/json')) throw new Fail(415, 'Нужен JSON');
+  try { return JSON.parse(await body(req, 200000)) || {}; } catch (e) { throw e instanceof Fail ? e : new Fail(400, 'Неверный запрос'); }
+}
+function session(req, res, phone) {
+  const t = crypto.randomBytes(32).toString('hex');
+  db.sessions[sha(t)] = phone; save();
+  const secure = req.headers['x-forwarded-proto'] === 'https' ? '; Secure' : '';
+  res.setHeader('Set-Cookie', `sid=${t}; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000${secure}`);
+}
+const pub = u => ({ phone: u.phone, name: u.name });
+
+// Статус видят только автор и те, кого автор сам добавил в контакты.
+const liveStatus = s => Date.now() - s.time < DAY;
+const canSeeStatus = (me, s) => liveStatus(s) && (s.from === me || Object.hasOwn(db.users[s.from].contacts, me));
+
+function ownMedia(u, mid, kinds) {
+  const m = Object.hasOwn(db.media, mid) && db.media[mid];
+  if (!m || m.owner !== u.phone || !kinds.includes(m.mime.split('/')[0])) throw new Fail(400, 'Нет такого файла');
+  return mid;
+}
+
+const api = {
+  async 'POST /api/register'(req, res) {
+    limit('reg:' + req.socket.remoteAddress, 30, 3600000);
+    const b = await json(req); const phone = normPhone(b.phone); const name = clean(b.name, 40);
+    const pw = String(b.password || '');
+    if (!phone) throw new Fail(400, 'Введите номер с кодом страны, например +992 90 123 4567');
+    if (!name) throw new Fail(400, 'Введите имя');
+    if (pw.length < 6) throw new Fail(400, 'Пароль минимум 6 символов');
+    const salt = id(); const hash = await scrypt(pw, salt);
+    if (db.users[phone]) throw new Fail(409, 'Этот номер уже зарегистрирован. Нажмите «Войти».');
+    db.users[phone] = { phone, name, salt, hash, contacts: {} };
+    session(req, res, phone);
+    return pub(db.users[phone]);
+  },
+  async 'POST /api/login'(req, res) {
+    const b = await json(req); const phone = normPhone(b.phone);
+    limit('login:' + phone, 10, 600000);
+    const u = phone && db.users[phone];
+    const hash = await scrypt(String(b.password || ''), u ? u.salt : 'x');
+    if (!u || !crypto.timingSafeEqual(Buffer.from(hash), Buffer.from(u.hash))) throw new Fail(403, 'Неверный номер или пароль');
+    session(req, res, phone);
+    return pub(u);
+  },
+  async 'POST /api/logout'(req, res) {
+    const t = cookie(req); if (t) delete db.sessions[sha(t)]; save();
+    res.setHeader('Set-Cookie', 'sid=; Path=/; Max-Age=0');
+    return {};
+  },
+  async 'GET /api/state'(req) {
+    const me = auth(req);
+    const messages = db.messages.filter(m => m.from === me.phone || m.to === me.phone);
+    const contacts = Object.entries(me.contacts).map(([phone, name]) => ({ phone, name, registered: !!db.users[phone] }));
+    const names = {};
+    for (const m of messages) { const p = m.from === me.phone ? m.to : m.from; names[p] = db.users[p].name; }
+    const statuses = db.statuses.filter(s => canSeeStatus(me.phone, s)).map(s => ({ ...s, name: db.users[s.from].name }));
+    return { me: pub(me), contacts, messages, statuses, names };
+  },
+  async 'POST /api/contacts'(req) {
+    const me = auth(req); const b = await json(req); const phone = normPhone(b.phone);
+    if (!phone) throw new Fail(400, 'Введите номер с кодом страны');
+    if (phone === me.phone) throw new Fail(400, 'Это ваш номер');
+    limit('contact:' + me.phone, 100, 3600000);
+    me.contacts[phone] = clean(b.name, 40) || db.users[phone]?.name || phone; save();
+    return { phone, name: me.contacts[phone], registered: !!db.users[phone] };
+  },
+  async 'POST /api/contacts/delete'(req) {
+    const me = auth(req); delete me.contacts[normPhone((await json(req)).phone)]; save(); return {};
+  },
+  async 'POST /api/upload'(req) {
+    const me = auth(req);
+    const mime = (req.headers['content-type'] || '').split(';')[0];
+    if (!/^(audio\/(webm|mp4|ogg|mpeg)|video\/(webm|mp4|quicktime)|image\/(jpeg|png|webp|gif))$/.test(mime))
+      throw new Fail(415, 'Этот формат не поддерживается');
+    const data = await body(req, MAX_FILE);
+    const used = Object.values(db.media).reduce((n, m) => n + (m.owner === me.phone ? m.size : 0), 0);
+    if (!data.length || used + data.length > MAX_USER_BYTES) throw new Fail(413, 'Пустой файл или закончилось место');
+    const mid = id();
+    fs.writeFileSync(path.join(MEDIA, mid), data);
+    db.media[mid] = { owner: me.phone, mime, size: data.length }; save();
+    return { id: mid };
+  },
+  async 'POST /api/send'(req) {
+    const me = auth(req); const b = await json(req); const to = normPhone(b.to);
+    if (!to || !db.users[to]) throw new Fail(404, 'Этот номер ещё не зарегистрирован в приложении');
+    if (to === me.phone) throw new Fail(400, 'Нельзя писать себе');
+    limit('send:' + me.phone, 60, 60000);
+    const m = { id: id(), from: me.phone, to, type: b.type, time: Date.now() };
+    if (b.type === 'text') { m.text = clean(b.text, 4000); if (!m.text) throw new Fail(400, 'Пустое сообщение'); }
+    else if (b.type === 'voice') m.media = ownMedia(me, b.media, ['audio']);
+    else if (b.type === 'circle') m.media = ownMedia(me, b.media, ['video']);
+    else throw new Fail(400, 'Неизвестный тип');
+    db.messages.push(m); save();
+    push(to, 'message', { ...m, name: me.name });
+    push(me.phone, 'message', { ...m, name: db.users[to].name });
+    return m;
+  },
+  // Получатель открыл чат — отправитель увидит две галочки.
+  async 'POST /api/read'(req) {
+    const me = auth(req); const from = normPhone((await json(req)).from);
+    const ids = [];
+    for (const m of db.messages) if (m.to === me.phone && m.from === from && !m.read) { m.read = true; ids.push(m.id); }
+    if (ids.length) { save(); push(from, 'read', { ids }); push(me.phone, 'read', { ids }); }
+    return {};
+  },
+  async 'POST /api/status'(req) {
+    const me = auth(req); const b = await json(req);
+    const s = { id: id(), from: me.phone, text: clean(b.text, 700), time: Date.now() };
+    if (b.media) { s.media = ownMedia(me, b.media, ['image', 'video']); s.kind = db.media[s.media].mime.split('/')[0]; }
+    if (!s.text && !s.media) throw new Fail(400, 'Пустой статус');
+    db.statuses = db.statuses.filter(liveStatus); db.statuses.push(s); save();
+    for (const p of [me.phone, ...Object.keys(me.contacts)]) push(p, 'refresh', {});
+    return s;
+  },
+  async 'POST /api/status/delete'(req) {
+    const me = auth(req); const b = await json(req);
+    db.statuses = db.statuses.filter(s => !(s.id === b.id && s.from === me.phone)); save();
+    for (const p of [me.phone, ...Object.keys(me.contacts)]) push(p, 'refresh', {});
+    return {};
+  },
+  // Сигналы WebRTC для звонков. Сам звук и видео идут напрямую между телефонами.
+  async 'POST /api/signal'(req) {
+    const me = auth(req); const b = await json(req); const to = normPhone(b.to);
+    if (!['offer', 'answer', 'ice', 'end', 'busy'].includes(b.type) || !db.users[to] || to === me.phone)
+      throw new Fail(400, 'Неверный сигнал');
+    if (b.type === 'offer') limit('call:' + me.phone, 20, 60000);
+    const online = !!streams.get(to)?.size;
+    push(to, 'signal', { from: me.phone, name: me.name, type: b.type, callId: b.callId, video: !!b.video, data: b.data });
+    // остальные мои устройства перестают звонить
+    if (b.type === 'answer' || b.type === 'end') push(me.phone, 'taken', { callId: b.callId }, b.client);
+    return { online };
+  }
+};
+
+function events(req, res, url) {
+  const me = auth(req);
+  res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no' });
+  res.write(': ok\n\n');
+  const c = { res, client: url.searchParams.get('client') };
+  if (!streams.has(me.phone)) streams.set(me.phone, new Set());
+  streams.get(me.phone).add(c);
+  req.on('close', () => streams.get(me.phone).delete(c));
+}
+
+function media(req, res, mid) {
+  const me = auth(req);
+  const m = Object.hasOwn(db.media, mid) && db.media[mid];
+  const allowed = m && (m.owner === me.phone
+    || db.messages.some(x => x.media === mid && x.to === me.phone)
+    || db.statuses.some(s => s.media === mid && canSeeStatus(me.phone, s)));
+  if (!allowed) throw new Fail(404, 'Не найдено');
+  const file = path.join(MEDIA, mid); const size = fs.statSync(file).size;
+  const h = { 'Content-Type': m.mime, 'Accept-Ranges': 'bytes', 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'private, max-age=3600' };
+  // Range нужен, чтобы звук и видео играли на iPhone
+  const r = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || '');
+  let start = 0, end = size - 1, code = 200;
+  if (r && (r[1] || r[2])) {
+    if (r[1]) { start = +r[1]; if (r[2]) end = Math.min(+r[2], end); } else start = Math.max(size - +r[2], 0);
+    if (start > end) { res.writeHead(416, { 'Content-Range': `bytes */${size}` }); return res.end(); }
+    code = 206; h['Content-Range'] = `bytes ${start}-${end}/${size}`;
+  }
+  h['Content-Length'] = end - start + 1;
+  res.writeHead(code, h);
+  fs.createReadStream(file, { start, end }).pipe(res);
+}
+
+const STATIC = { '/': 'index.html', '/app.js': 'app.js', '/style.css': 'style.css', '/manifest.json': 'manifest.json', '/icon-192.png': 'icon-192.png', '/icon-512.png': 'icon-512.png' };
+const TYPES = { html: 'text/html', js: 'text/javascript', css: 'text/css', json: 'application/json', png: 'image/png' };
+
+http.createServer(async (req, res) => {
+  try {
+    const url = new URL(req.url, 'http://x');
+    const route = api[`${req.method} ${url.pathname}`];
+    if (route) {
+      const out = await route(req, res);
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+      return res.end(JSON.stringify(out));
+    }
+    if (url.pathname === '/api/events') return events(req, res, url);
+    if (url.pathname.startsWith('/media/')) return media(req, res, url.pathname.slice(7));
+    const f = STATIC[url.pathname];
+    if (!f) throw new Fail(404, 'Не найдено');
+    res.writeHead(200, { 'Content-Type': TYPES[f.split('.').pop()] + (f.endsWith('.png') ? '' : '; charset=utf-8'), 'Cache-Control': 'no-cache' });
+    res.end(fs.readFileSync(path.join(__dirname, 'public', f)));
+  } catch (e) {
+    if (!e.code || typeof e.code !== 'number') console.error(e);
+    if (res.headersSent || res.destroyed) return res.end();
+    res.writeHead(typeof e.code === 'number' ? e.code : 500, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ error: typeof e.code === 'number' ? e.message : 'Ошибка сервера' }));
+  }
+}).listen(PORT, () => console.log('Мессенджер запущен: http://localhost:' + PORT));
