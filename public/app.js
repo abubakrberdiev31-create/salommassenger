@@ -231,7 +231,7 @@ function viewStatus(list, i) {
       h('span', {}, s.from === S.me.phone && btn('🗑', guard(async () => { await api('status/delete', { id: s.id }); $layer.replaceChildren(); await refresh(); }), '', 'Удалить'),
         btn('✕', () => $layer.replaceChildren(), '', 'Закрыть'))),
     media, s.text && h('p', {}, s.text),
-    btn(i + 1 < list.length ? 'Дальше ›' : 'Закрыть', () => viewStatus(list, i + 1))));
+    btn(i + 1 < list.length ? 'Дальше ›' : '✕', () => viewStatus(list, i + 1), '', i + 1 < list.length ? 'Дальше' : 'Закрыть')));
 }
 
 // ---------- чат ----------
