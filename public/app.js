@@ -2,7 +2,7 @@ const $app = document.getElementById('app'), $layer = document.getElementById('l
 const LOGO = '/icon-192.png';
 const wide = () => matchMedia('(min-width: 800px)').matches;
 const client = Math.random().toString(36).slice(2);
-let S = null, tab = 'chats', chat = null, es = null, unread = {}, rec = null, call = null;
+let compose = null, S = null, tab = 'chats', chat = null, es = null, unread = {}, rec = null, call = null;
 
 // Все тексты вставляются только как текст (не HTML) — защита от XSS.
 function h(tag, props = {}, ...kids) {
@@ -127,16 +127,30 @@ function viewStatus(list, i) {
 
 // ---------- чат ----------
 function openChat(p) {
-  stopRecord(false); chat = p; delete unread[p];
+  unselect(); stopRecord(false); chat = p; delete unread[p];
   if (wide()) home(); // слева список, справа чат
   const msgs = h('div', { className: 'msgs' });
   const input = h('textarea', { placeholder: 'Сообщение', rows: 1, maxLength: 4000 });
   const bar = h('div', { className: 'bar' });
   const sendText = guard(async () => {
     const text = input.value.trim(); if (!text) return;
-    input.value = '';
-    try { await api('send', { to: p, type: 'text', text }); } catch (e) { input.value = text; throw e; }
+    const r = reply, ed = editing; reset(); input.value = '';
+    try {
+      if (ed) await api('edit', { id: ed.id, text });
+      else await api('send', { to: p, type: 'text', text, replyTo: r?.id });
+    } catch (e) { input.value = text; throw e; }
   });
+  const strip = h('div', { className: 'strip' });
+  let reply = null, editing = null;
+  const reset = () => { if (editing) input.value = ''; reply = editing = null; strip.replaceChildren(); };
+  const showStrip = (title, m) => {
+    strip.replaceChildren(h('div', {}, h('b', {}, title), h('small', {}, preview(m))), btn('✕', reset, '', 'Отменить'));
+    input.focus();
+  };
+  compose = {
+    reply: m => { reset(); reply = m; showStrip('Ответ', m); },
+    edit: m => { reset(); editing = m; input.value = m.text; showStrip('Изменение', m); }
+  };
   input.onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendText(); } };
   const idle = () => bar.replaceChildren(input,
     btn('🎤', () => record(p, 'voice', bar, idle), '', 'Голосовое'),
@@ -146,12 +160,13 @@ function openChat(p) {
   $layer.replaceChildren(h('div', { className: 'screen', id: 'chat' },
     h('header', {}, btn('‹', closeChat, '', 'Назад'), h('h1', {}, nameOf(p)),
       btn('📞', () => startCall(p, false), '', 'Аудиозвонок'), btn('📹', () => startCall(p, true), '', 'Видеозвонок')),
-    msgs, bar));
+    msgs, strip, bar));
+  msgs.onscroll = msgs.onclick = () => unselect();
   for (const m of S.messages) if (m.from === p || m.to === p) msgs.append(bubble(m));
   msgs.scrollTop = msgs.scrollHeight;
   markRead();
 }
-function closeChat() { stopRecord(false); chat = null; $layer.replaceChildren(); home(); }
+function closeChat() { unselect(); stopRecord(false); chat = null; $layer.replaceChildren(); home(); }
 function bubble(m) {
   let content;
   if (m.type === 'text') content = m.text;
@@ -162,8 +177,88 @@ function bubble(m) {
     content = v;
   }
   const mine = m.from === S.me.phone;
-  return h('div', { className: `msg ${mine ? 'me' : ''} ${m.type}` }, content, h('time', {}, hm(m.time), mine && ticks(m)));
+  const quoted = m.replyTo && S.messages.find(x => x.id === m.replyTo);
+  const reactions = Object.values(m.reactions || {});
+  const el = h('div', { className: `msg ${mine ? 'me' : ''} ${m.type}` },
+    m.forwarded && h('small', { className: 'fwd' }, '↪ Переслано'),
+    m.replyTo && h('div', { className: 'quote' }, quoted ? preview(quoted) : 'Сообщение удалено'),
+    content,
+    h('time', {}, m.edited && 'изменено ', hm(m.time), mine && ticks(m)),
+    reactions.length > 0 && h('div', { className: 'reacts' }, [...new Set(reactions)].join('') + (reactions.length > 1 ? ' ' + reactions.length : '')));
+  el.dataset.id = m.id;
+  longPress(el, () => select(m.id));
+  return el;
 }
+const preview = m => m.type === 'text' ? m.text : m.type === 'voice' ? '🎤 Голосовое' : '⭕ Кружок';
+
+// ---------- меню по долгому нажатию ----------
+function longPress(el, action) {
+  let timer, x, y, fired = false;
+  const cancel = () => clearTimeout(timer);
+  el.addEventListener('pointerdown', e => {
+    fired = false; x = e.clientX; y = e.clientY; cancel();
+    if (e.button === 0) timer = setTimeout(() => { fired = true; navigator.vibrate?.(40); action(); }, 2000);
+  });
+  el.addEventListener('pointermove', e => { if (Math.hypot(e.clientX - x, e.clientY - y) > 12) cancel(); });
+  for (const t of ['pointerup', 'pointercancel', 'pointerleave']) el.addEventListener(t, cancel);
+  // правая кнопка мыши на компьютере открывает меню сразу
+  el.addEventListener('contextmenu', e => { e.preventDefault(); if (e.pointerType === 'mouse' || e.button === 2) { cancel(); action(); } });
+  // отпускание после долгого нажатия не должно запускать кружок или закрывать меню
+  el.addEventListener('click', e => { if (fired) { e.stopPropagation(); e.preventDefault(); fired = false; } else unselect(); e.stopPropagation(); }, true);
+}
+let selected = null;
+function unselect() {
+  if (!selected) return;
+  selected.nodes.forEach(n => n.remove()); selected.header.hidden = false;
+  document.querySelector('.msg.selected')?.classList.remove('selected');
+  selected = null;
+}
+function select(mid) {
+  unselect();
+  const m = S.messages.find(x => x.id === mid), box = document.getElementById('chat'), el = box?.querySelector(`.msg[data-id="${mid}"]`);
+  if (!m || !el) return;
+  const mine = m.from === S.me.phone;
+  const act = fn => guard(async () => { unselect(); await fn(); });
+  const header = box.querySelector('header');
+  const top = h('header', {}, btn('‹', unselect, '', 'Назад'), h('h1', {}, '1'),
+    btn('↩', act(() => compose.reply(m)), '', 'Ответить'),
+    mine && m.type === 'text' ? btn('✏️', act(() => compose.edit(m)), '', 'Изменить') : null,
+    btn('🗑', act(async () => {
+      if (confirm(mine ? 'Удалить сообщение у всех?' : 'Удалить сообщение у себя?')) await api('delete', { id: mid });
+    }), '', 'Удалить'),
+    btn('↪', act(() => forward(mid)), '', 'Переслать'));
+  const react = e => btn(e, act(() => api('react', { id: mid, emoji: e })), '', 'Реакция ' + e);
+  const bar = h('div', { className: 'emojis' }, ['👍', '❤️', '😂', '😮', '😢', '🙏', '🎉'].map(react));
+  bar.append(btn('+', () => {
+    bar.lastChild.remove(); bar.classList.add('more');
+    bar.append(...['🔥', '👏', '😍', '😁', '🤔', '😡', '👎', '💯', '🤝', '😘', '🥰', '😎', '💔', '✅'].map(react));
+  }, '', 'Ещё'));
+  header.hidden = true; header.after(top); box.append(bar);
+  el.classList.add('selected');
+  const r = el.getBoundingClientRect(), min = header.offsetHeight || top.offsetHeight;
+  bar.style.top = (r.top - 56 >= min + 6 ? r.top - 56 : r.bottom + 8) + 'px';
+  selected = { id: mid, nodes: [top, bar], header };
+}
+function forward(mid) {
+  const people = new Map(S.contacts.filter(c => c.registered).map(c => [c.phone, c.name]));
+  for (const p of Object.keys(S.names)) people.set(p, nameOf(p));
+  const sheet = h('div', { className: 'screen sheet' });
+  sheet.append(h('header', {}, btn('✕', () => sheet.remove(), '', 'Закрыть'), h('h1', {}, 'Переслать кому?')),
+    h('main', {}, people.size ? [...people].map(([p, name]) => h('button', { className: 'row', onclick: guard(async () => {
+      sheet.remove(); await api('forward', { id: mid, to: p }); toast('Переслано: ' + name);
+    }) }, ava(name), h('b', {}, name))) : h('p', { className: 'empty' }, 'Сначала добавьте контакт.')));
+  $layer.append(sheet);
+}
+// сообщение изменили, удалили или поставили реакцию
+function redraw(mid) {
+  if (!chat) return home();
+  const box = document.querySelector('#chat .msgs'); if (!box) return;
+  for (const m of S.messages.filter(x => x.id === mid || x.replyTo === mid)) box.querySelector(`.msg[data-id="${m.id}"]`)?.replaceWith(bubble(m));
+  if (!S.messages.some(x => x.id === mid)) box.querySelector(`.msg[data-id="${mid}"]`)?.remove();
+  if (selected?.id === mid) unselect();
+  if (wide()) home();
+}
+
 // ✓ отправлено, ✓✓ прочитано
 function ticks(m) {
   const t = h('span', { className: 'ticks' + (m.read ? ' read' : ''), title: m.read ? 'Прочитано' : 'Отправлено' }, m.read ? '✓✓' : '✓');
@@ -320,6 +415,17 @@ function connect() {
   es.addEventListener('refresh', guard(refresh));
   es.addEventListener('signal', e => onSignal(JSON.parse(e.data)).catch(err => toast(err.message)));
   es.addEventListener('taken', e => { if (call?.state === 'in' && call.id === JSON.parse(e.data).callId) endCall(); });
+  es.addEventListener('update', e => {
+    const m = JSON.parse(e.data), i = S.messages.findIndex(x => x.id === m.id);
+    if (i >= 0) { S.messages[i] = m; redraw(m.id); }
+  });
+  es.addEventListener('removed', e => {
+    const { id } = JSON.parse(e.data);
+    S.messages = S.messages.filter(x => x.id !== id);
+    unread = {};
+    for (const m of S.messages) if (m.to === S.me.phone && !m.read && m.from !== chat) unread[m.from] = (unread[m.from] || 0) + 1;
+    redraw(id);
+  });
   es.addEventListener('read', e => {
     const ids = new Set(JSON.parse(e.data).ids);
     for (const m of S.messages) if (ids.has(m.id)) {

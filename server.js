@@ -84,6 +84,17 @@ function ownMedia(u, mid, kinds) {
   return mid;
 }
 
+// Только участник переписки может что-то делать с сообщением.
+function myMessage(me, mid) {
+  const m = db.messages.find(x => x.id === mid && (x.from === me.phone || x.to === me.phone) && !x.hidden?.includes(me.phone));
+  if (!m) throw new Fail(404, 'Сообщение не найдено');
+  return m;
+}
+function changed(m) {
+  const { hidden, ...data } = m;
+  for (const p of [m.from, m.to]) if (!hidden?.includes(p)) push(p, 'update', data);
+}
+
 const api = {
   async 'POST /api/register'(req, res) {
     limit('reg:' + req.socket.remoteAddress, 30, 3600000);
@@ -114,7 +125,7 @@ const api = {
   },
   async 'GET /api/state'(req) {
     const me = auth(req);
-    const messages = db.messages.filter(m => m.from === me.phone || m.to === me.phone);
+    const messages = db.messages.filter(m => (m.from === me.phone || m.to === me.phone) && !m.hidden?.includes(me.phone));
     const contacts = Object.entries(me.contacts).map(([phone, name]) => ({ phone, name, registered: !!db.users[phone] }));
     const names = {};
     for (const m of messages) { const p = m.from === me.phone ? m.to : m.from; names[p] = db.users[p].name; }
@@ -155,6 +166,45 @@ const api = {
     else if (b.type === 'voice') m.media = ownMedia(me, b.media, ['audio']);
     else if (b.type === 'circle') m.media = ownMedia(me, b.media, ['video']);
     else throw new Fail(400, 'Неизвестный тип');
+    if (b.replyTo) {
+      const q = myMessage(me, b.replyTo);
+      if (q.from !== to && q.to !== to) throw new Fail(400, 'Это сообщение из другого чата');
+      m.replyTo = q.id;
+    }
+    db.messages.push(m); save();
+    push(to, 'message', { ...m, name: me.name });
+    push(me.phone, 'message', { ...m, name: db.users[to].name });
+    return m;
+  },
+  async 'POST /api/react'(req) {
+    const me = auth(req); const b = await json(req); const m = myMessage(me, b.id);
+    const emoji = String(b.emoji || '');
+    if (emoji.length > 8 || (emoji && !/^[\p{Extended_Pictographic}\u{FE0F}\u{200D}]+$/u.test(emoji))) throw new Fail(400, 'Неверная реакция');
+    m.reactions ||= {};
+    if (!emoji || m.reactions[me.phone] === emoji) delete m.reactions[me.phone]; else m.reactions[me.phone] = emoji;
+    save(); changed(m); return {};
+  },
+  async 'POST /api/edit'(req) {
+    const me = auth(req); const b = await json(req); const m = myMessage(me, b.id);
+    const text = clean(b.text, 4000);
+    if (m.from !== me.phone || m.type !== 'text' || !text) throw new Fail(400, 'Это сообщение нельзя изменить');
+    m.text = text; m.edited = true; save(); changed(m); return {};
+  },
+  // Своё сообщение удаляется у обоих, чужое только у меня.
+  async 'POST /api/delete'(req) {
+    const me = auth(req); const m = myMessage(me, (await json(req)).id);
+    if (m.from === me.phone) {
+      db.messages = db.messages.filter(x => x !== m);
+      push(m.to, 'removed', { id: m.id });
+    } else (m.hidden ||= []).push(me.phone);
+    push(me.phone, 'removed', { id: m.id }); save(); return {};
+  },
+  async 'POST /api/forward'(req) {
+    const me = auth(req); const b = await json(req); const src = myMessage(me, b.id); const to = normPhone(b.to);
+    if (!to || !db.users[to] || to === me.phone) throw new Fail(404, 'Этому номеру переслать нельзя');
+    limit('send:' + me.phone, 60, 60000);
+    const m = { id: id(), from: me.phone, to, type: src.type, time: Date.now(), forwarded: true };
+    if (src.type === 'text') m.text = src.text; else m.media = src.media;
     db.messages.push(m); save();
     push(to, 'message', { ...m, name: me.name });
     push(me.phone, 'message', { ...m, name: db.users[to].name });
@@ -211,7 +261,7 @@ function media(req, res, mid) {
   const me = auth(req);
   const m = Object.hasOwn(db.media, mid) && db.media[mid];
   const allowed = m && (m.owner === me.phone
-    || db.messages.some(x => x.media === mid && x.to === me.phone)
+    || db.messages.some(x => x.media === mid && (x.to === me.phone || x.from === me.phone))
     || db.statuses.some(s => s.media === mid && canSeeStatus(me.phone, s)));
   if (!allowed) throw new Fail(404, 'Не найдено');
   const file = path.join(MEDIA, mid); const size = fs.statSync(file).size;
