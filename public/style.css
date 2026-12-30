@@ -1,5 +1,5 @@
 :root{--bg:#fff;--fg:#15201e;--mute:#6b7a77;--line:#e4eae8;--accent:#0f7b6c;--mine:#d8f3ec;--their:#f0f3f2;--red:#d93a3a}
-@media(prefers-color-scheme:dark){:root{--bg:#101615;--fg:#e8efed;--mute:#8b9c98;--line:#232e2b;--accent:#1f9c8a;--mine:#135045;--their:#1d2624}}
+:root[data-theme=dark]{--bg:#101615;--fg:#e8efed;--mute:#8b9c98;--line:#232e2b;--accent:#1f9c8a;--mine:#135045;--their:#1d2624;color-scheme:dark}
 *{box-sizing:border-box;margin:0;padding:0}
 html,body{height:100%}
 body{font:16px/1.4 system-ui,sans-serif;background:var(--bg);color:var(--fg)}
@@ -139,3 +139,7 @@ button:disabled{opacity:.45}
 .row.logout{color:var(--red);font-weight:600}
 #splash{position:fixed;inset:0;z-index:30;background:#0f7b6c;color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;font-size:24px}
 #splash img{width:112px;height:112px}
+/* шапка главного экрана: чтобы название помещалось рядом с тремя кнопками */
+#app>header{gap:6px;padding-left:10px;padding-right:8px}
+#app>header h1{font-size:18px}
+#app>header .theme{font-size:19px}

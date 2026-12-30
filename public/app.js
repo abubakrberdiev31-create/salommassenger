@@ -1,5 +1,17 @@
 const $app = document.getElementById('app'), $layer = document.getElementById('layer'), $call = document.getElementById('call');
 const LOGO = '/icon-192.png';
+
+// ---------- светлая и тёмная тема ----------
+// Пока человек сам не выбрал, берём тему телефона.
+let theme = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+try { theme = localStorage.getItem('salom-theme') || theme; } catch {}
+document.documentElement.dataset.theme = theme;
+function toggleTheme() {
+  theme = theme === 'dark' ? 'light' : 'dark';
+  document.documentElement.dataset.theme = theme;
+  try { localStorage.setItem('salom-theme', theme); } catch {}
+  home();
+}
 const wide = () => matchMedia('(min-width: 800px)').matches;
 const client = Math.random().toString(36).slice(2);
 let compose = null, S = null, tab = 'chats', chat = null, es = null, unread = {}, rec = null, call = null;
@@ -162,7 +174,9 @@ function home() {
   const fabs = tab === 'status' ? [fab('✏️', 'Текстовый статус', () => composeStatus(), 'small'), fab('📷', 'Фото или видео', () => main.querySelector('input[type=file]').click())]
     : tab === 'contacts' ? [fab('📞', 'Новый звонок', pickCall)] : [];
   $app.replaceChildren(h('header', {}, h('img', { src: LOGO, alt: '', className: 'mini' }), h('h1', {}, tab === 'chats' ? 'SalomMassenger' : titles[tab]), btn('⋮', headerMenu, 'dots', 'Меню')), main, h('div', { className: 'fabs' }, fabs), nav);
-  $app.querySelector('header h1').after(btn(ava(S.me.phone, S.me.name), profile, 'me-ava', 'Мой профиль'));
+  $app.querySelector('header h1').after(
+    btn(theme === 'dark' ? '☀️' : '🌙', toggleTheme, 'theme', theme === 'dark' ? 'Светлая тема' : 'Тёмная тема'),
+    btn(ava(S.me.phone, S.me.name), profile, 'me-ava', 'Мой профиль'));
   if (same) main.querySelectorAll('input, textarea').forEach((i, n) => { if (i.type !== 'file') i.value = typed[n] || ''; });
 }
 async function logout() {
