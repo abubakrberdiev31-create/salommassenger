@@ -44,3 +44,14 @@
 
 Адрес сервера задан в `MainActivity.java` (`SERVER`).
 Это отладочный APK для своих: для Google Play нужна подписанная release-сборка.
+
+## Код подтверждения при регистрации
+Задайте переменные окружения на сервере (Render → Environment). Без них регистрация идёт без кода.
+
+| Способ | Переменные |
+|---|---|
+| Telegram (gateway.telegram.org) | `TELEGRAM_GATEWAY_TOKEN` |
+| WhatsApp Cloud API | `WHATSAPP_TOKEN`, `WHATSAPP_PHONE_ID`, `WHATSAPP_TEMPLATE` (шаблон authentication с кнопкой копирования), `WHATSAPP_LANG` |
+| SMS (sms.to) | `SMSTO_API_KEY`, `SMS_SENDER` |
+
+`CODE_DAILY_LIMIT` ограничивает число кодов в сутки (по умолчанию 100), чтобы не потратить лишнего.

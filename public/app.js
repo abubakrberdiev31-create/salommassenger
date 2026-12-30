@@ -85,7 +85,38 @@ function authScreen() {
   const go = url => guard(async () => { await api(url, { name: name.value, phone: phone.value, password: pw.value }); await start(); });
   $app.replaceChildren(h('main', {}, h('div', { className: 'pad auth' },
     h('img', { src: LOGO, alt: '', className: 'logo' }), h('h2', {}, 'SalomMassenger'), phone, pw, name,
-    btn('Войти', go('login'), 'btn'), btn('Зарегистрироваться', go('register'), 'btn alt'))));
+    btn('Войти', go('login'), 'btn'), btn('Зарегистрироваться', guard(async () => {
+      const { channels } = await api('code/channels');
+      if (!channels.length) return go('register')();
+      if (phone.value.replace(/\D/g, '').length < 7) return toast('Введите номер с кодом страны');
+      if (!name.value.trim()) return toast('Введите имя');
+      if (pw.value.length < 6) return toast('Пароль минимум 6 символов');
+      codeScreen(channels, { name: name.value, phone: phone.value, password: pw.value });
+    }), 'btn alt'))));
+}
+
+// Код подтверждения: выбор способа и повторная отправка через 50 секунд.
+function codeScreen(channels, form) {
+  const labels = { sms: '✉️ SMS', whatsapp: '🟢 WhatsApp', telegram: '✈️ Telegram' };
+  const code = h('input', { placeholder: '6 цифр из сообщения', inputMode: 'numeric', autocomplete: 'one-time-code', maxLength: 6, className: 'dial' });
+  const info = h('p', { className: 'empty' }, 'Куда отправить код на номер ' + form.phone + '?');
+  let timer;
+  const buttons = channels.map(c => btn(labels[c], guard(async () => {
+    buttons.forEach(x => x.disabled = true);
+    try {
+      const { wait } = await api('code/send', { phone: form.phone, channel: c });
+      const until = Date.now() + wait * 1000;
+      const tick = () => {
+        const left = Math.ceil((until - Date.now()) / 1000);
+        if (left > 0) return info.textContent = `Код отправлен. Отправить снова можно через ${left} сек`;
+        clearInterval(timer); info.textContent = 'Не пришёл код? Отправьте ещё раз.'; buttons.forEach(x => x.disabled = false);
+      };
+      clearInterval(timer); timer = setInterval(tick, 500); tick(); code.focus();
+    } catch (e) { buttons.forEach(x => x.disabled = false); throw e; }
+  }), 'btn alt'));
+  $app.replaceChildren(h('main', {}, h('div', { className: 'pad auth' }, h('h2', {}, 'Код'), info, buttons, code,
+    btn('Подтвердить', guard(async () => { await api('register', { ...form, code: code.value }); clearInterval(timer); await start(); }), 'btn'),
+    btn('‹ Назад', () => { clearInterval(timer); authScreen(); }, 'btn alt', 'Назад'))));
 }
 
 // ---------- главный экран ----------

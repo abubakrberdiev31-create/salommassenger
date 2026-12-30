@@ -125,3 +125,4 @@ body.offline .auth::before{content:'Ожидание сети…';text-align:cen
 body{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent}
 input,textarea{-webkit-user-select:text;user-select:text}
 img{-webkit-user-drag:none}
+button:disabled{opacity:.45}

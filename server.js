@@ -100,7 +100,57 @@ function changed(m) {
 const active = new Map(); // phone -> Map(client, time)
 const isOnline = phone => [...(active.get(phone)?.values() || [])].some(t => Date.now() - t < 25000);
 
+// ---------- код подтверждения при регистрации ----------
+// Канал появляется, только если на сервере заданы его ключи (см. README).
+// Пока не задан ни один, регистрация работает без кода.
+const env = process.env;
+async function post(url, key, body) {
+  const r = await fetch(url, { method: 'POST', headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
+    body: JSON.stringify(body), signal: AbortSignal.timeout(15000) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok || j.ok === false || j.success === false) throw new Error(`HTTP ${r.status} ${JSON.stringify(j).slice(0, 300)}`);
+}
+const channels = {};
+if (env.TELEGRAM_GATEWAY_TOKEN) channels.telegram = (phone, code) =>
+  post('https://gatewayapi.telegram.org/sendVerificationMessage', env.TELEGRAM_GATEWAY_TOKEN, { phone_number: phone, code, ttl: 300 });
+if (env.WHATSAPP_TOKEN && env.WHATSAPP_PHONE_ID && env.WHATSAPP_TEMPLATE) channels.whatsapp = (phone, code) =>
+  post(`https://graph.facebook.com/v23.0/${env.WHATSAPP_PHONE_ID}/messages`, env.WHATSAPP_TOKEN, {
+    messaging_product: 'whatsapp', to: phone.slice(1), type: 'template',
+    template: { name: env.WHATSAPP_TEMPLATE, language: { code: env.WHATSAPP_LANG || 'ru' }, components: [
+      { type: 'body', parameters: [{ type: 'text', text: code }] },
+      { type: 'button', sub_type: 'url', index: '0', parameters: [{ type: 'text', text: code }] }] } });
+if (env.SMSTO_API_KEY) channels.sms = (phone, code) =>
+  post('https://api.sms.to/sms/send', env.SMSTO_API_KEY, { to: phone, message: `SalomMassenger: ваш код ${code}`, sender_id: env.SMS_SENDER || 'Salom' });
+
+const codes = new Map(); // phone -> { code, expires, sent, tries }
+function checkCode(phone, code) {
+  if (!Object.keys(channels).length) return;
+  const c = codes.get(phone);
+  if (!c || Date.now() > c.expires) throw new Fail(400, 'Сначала получите новый код');
+  if (++c.tries > 5) { c.expires = 0; throw new Fail(429, 'Слишком много попыток. Получите новый код.'); }
+  if (String(code || '').trim() !== c.code) throw new Fail(400, 'Неверный код');
+}
+
 const api = {
+  async 'GET /api/code/channels'() { return { channels: Object.keys(channels) }; },
+  async 'POST /api/code/send'(req) {
+    const b = await json(req); const phone = normPhone(b.phone);
+    if (!phone) throw new Fail(400, 'Введите номер с кодом страны');
+    if (!Object.hasOwn(channels, b.channel)) throw new Fail(400, 'Этот способ не настроен');
+    if (db.users[phone]) throw new Fail(409, 'Этот номер уже зарегистрирован. Нажмите «Войти».');
+    const old = codes.get(phone);
+    const wait = old ? Math.ceil((old.sent + 50000 - Date.now()) / 1000) : 0;
+    if (wait > 0) throw new Fail(429, `Подождите ${wait} сек`);
+    // каждый код стоит денег: ограничения на номер, на адрес и общее в сутки
+    limit('code:' + phone, 5, 3600000);
+    limit('code-ip:' + String(req.headers['x-forwarded-for'] || req.socket.remoteAddress).split(',')[0], 10, 3600000);
+    limit('code-all', Number(env.CODE_DAILY_LIMIT) || 100, DAY);
+    const c = { code: String(crypto.randomInt(100000, 1000000)), expires: Date.now() + 300000, sent: Date.now(), tries: 0 };
+    codes.set(phone, c);
+    try { await channels[b.channel](phone, c.code); }
+    catch (e) { console.error('Код не отправлен:', b.channel, e.message); codes.delete(phone); throw new Fail(502, 'Не удалось отправить код. Попробуйте другой способ.'); }
+    return { wait: 50 };
+  },
   async 'POST /api/presence'(req) {
     const me = auth(req); const b = await json(req);
     const mine = active.get(me.phone) || new Map(); active.set(me.phone, mine);
@@ -119,9 +169,12 @@ const api = {
     if (!phone) throw new Fail(400, 'Введите номер с кодом страны, например +992 90 123 4567');
     if (!name) throw new Fail(400, 'Введите имя');
     if (pw.length < 6) throw new Fail(400, 'Пароль минимум 6 символов');
+    if (db.users[phone]) throw new Fail(409, 'Этот номер уже зарегистрирован. Нажмите «Войти».');
+    checkCode(phone, b.code);
     const salt = id(); const hash = await scrypt(pw, salt);
     if (db.users[phone]) throw new Fail(409, 'Этот номер уже зарегистрирован. Нажмите «Войти».');
     db.users[phone] = { phone, name, salt, hash, contacts: {} };
+    codes.delete(phone);
     session(req, res, phone);
     return pub(db.users[phone]);
   },
