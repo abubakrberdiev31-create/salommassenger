@@ -649,3 +649,6 @@ async function start() {
   home(); connect(); presence();
 }
 start();
+
+// меню браузера при долгом нажатии не нужно (кроме полей ввода)
+document.addEventListener('contextmenu', e => { if (!e.target.closest('input, textarea')) e.preventDefault(); });

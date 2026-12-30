@@ -121,3 +121,7 @@ body.offline header{position:relative;padding-top:calc(36px + env(safe-area-inse
 body.offline header::before{content:'Ожидание сети…';position:absolute;left:0;right:0;top:env(safe-area-inset-top);height:26px;line-height:26px;text-align:center;font-size:13px;background:#0006;color:#fff}
 body.offline .auth::before{content:'Ожидание сети…';text-align:center;color:var(--mute)}
 .waiting{margin:auto}
+/* как в приложении: долгое нажатие не выделяет текст и значки, в полях ввода всё работает */
+body{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent}
+input,textarea{-webkit-user-select:text;user-select:text}
+img{-webkit-user-drag:none}
