@@ -90,11 +90,19 @@ function profile() {
 const hm = t => new Date(t).toLocaleTimeString('ru', { hour: '2-digit', minute: '2-digit' });
 
 // ---------- вход ----------
+// В приложении для Android пароль помним сами (в браузере это делает сам браузер).
+const inApp = navigator.userAgent.includes('SalomApp');
+const SAVED = 'salom-login';
+function savePassword(data) { if (inApp) try { localStorage.setItem(SAVED, JSON.stringify(data)); } catch {} }
+function savedPassword() { try { return inApp && JSON.parse(localStorage.getItem(SAVED)); } catch { return null; } }
 function authScreen() {
   const name = h('input', { placeholder: 'Ваше имя (для регистрации)', autocomplete: 'name' });
   const phone = h('input', { placeholder: 'Номер: +992 90 123 4567', type: 'tel', autocomplete: 'tel' });
   const pw = h('input', { placeholder: 'Пароль (минимум 6 символов)', type: 'password' });
-  const go = url => guard(async () => { await api(url, { name: name.value, phone: phone.value, password: pw.value }); await start(); });
+  const go = url => guard(async () => { const data = { name: name.value, phone: phone.value, password: pw.value };
+    const me = await api(url, data);
+    savePassword({ ...data, name: me.name }); await start();
+  });
   $app.replaceChildren(h('main', {}, h('div', { className: 'pad auth' },
     h('img', { src: LOGO, alt: '', className: 'logo' }), h('h2', {}, 'SalomMassenger'), phone, pw, name,
     btn('Войти', go('login'), 'btn'), btn('Зарегистрироваться', guard(async () => {
@@ -105,6 +113,10 @@ function authScreen() {
       if (pw.value.length < 6) return toast('Пароль минимум 6 символов');
       codeScreen(channels, { name: name.value, phone: phone.value, password: pw.value });
     }), 'btn alt'))));
+  const saved = savedPassword();
+  if (saved) ask('Использовать сохранённый пароль?', 'Использовать').then(yes => {
+    if (yes) { phone.value = saved.phone; pw.value = saved.password; name.value = saved.name; }
+  });
 }
 
 // Код подтверждения: выбор способа и повторная отправка через 50 секунд.
@@ -127,7 +139,7 @@ function codeScreen(channels, form) {
     } catch (e) { buttons.forEach(x => x.disabled = false); throw e; }
   }), 'btn alt'));
   $app.replaceChildren(h('main', {}, h('div', { className: 'pad auth' }, h('h2', {}, 'Код'), info, buttons, code,
-    btn('Подтвердить', guard(async () => { await api('register', { ...form, code: code.value }); clearInterval(timer); await start(); }), 'btn'),
+    btn('Подтвердить', guard(async () => { await api('register', { ...form, code: code.value }); savePassword(form); clearInterval(timer); await start(); }), 'btn'),
     btn('‹ Назад', () => { clearInterval(timer); authScreen(); }, 'btn alt', 'Назад'))));
 }
 
@@ -141,7 +153,7 @@ function popup(cls, content, onClose) {
 const ask = (question, yes) => new Promise(done => {
   const answer = ok => () => { close(); done(ok); };
   const close = popup('ask', h('div', { className: 'box', role: 'dialog' }, h('p', {}, question),
-    h('div', {}, btn('Отмена', answer(false)), btn(yes, answer(true), 'danger'))), () => done(false));
+    h('div', {}, btn('Отмена', answer(false)), btn(yes, answer(true), yes === 'Использовать' ? '' : 'danger'))), () => done(false));
 });
 function headerMenu() {
   const close = popup('menu', h('div', { className: 'box' }, btn('⚙️ Настройки', () => { close(); settings(); }, '', 'Настройки')));
