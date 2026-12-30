@@ -17,14 +17,35 @@ let db = { users: {}, sessions: {}, messages: [], statuses: [], media: {} };
 if (fs.existsSync(DB)) db = JSON.parse(fs.readFileSync(DB, 'utf8'));
 
 let timer = null;
+const remote = process.env.SUPABASE_URL && process.env.SUPABASE_KEY
+  ? require('./storage')(process.env.SUPABASE_URL, process.env.SUPABASE_KEY) : null;
+let uploading = null, dirty = false;
+// Отправляет базу в постоянное хранилище; по одной отправке за раз, с повтором при ошибке.
+function sync() {
+  if (!remote) return Promise.resolve();
+  dirty = true;
+  return uploading ||= (async () => {
+    while (dirty) {
+      dirty = false;
+      try { await remote.put('db.json', JSON.stringify(db)); }
+      catch (e) { console.error(e.message); dirty = true; await new Promise(r => setTimeout(r, 5000)); }
+    }
+    uploading = null;
+  })();
+}
 function flush() {
   clearTimeout(timer); timer = null;
   fs.writeFileSync(DB + '.tmp', JSON.stringify(db));
   fs.renameSync(DB + '.tmp', DB);
+  return sync();
 }
 db.calls ||= [];
 const save = () => { if (!timer) timer = setTimeout(flush, 300); };
-for (const s of ['SIGINT', 'SIGTERM']) process.on(s, () => { flush(); process.exit(0); });
+for (const s of ['SIGINT', 'SIGTERM']) process.on(s, async () => {
+  // перед остановкой успеваем сохранить последнее
+  await Promise.race([flush(), new Promise(r => setTimeout(r, 8000))]);
+  process.exit(0);
+});
 
 const id = () => crypto.randomBytes(16).toString('hex');
 const sha = s => crypto.createHash('sha256').update(s).digest('hex');
@@ -215,6 +236,7 @@ const api = {
     if (b.media) me.avatar = ownMedia(me, b.media, ['image']); else delete me.avatar;
     if (old && old !== me.avatar && !db.statuses.some(s => s.media === old)) {
       delete db.media[old]; fs.rmSync(path.join(MEDIA, old), { force: true });
+      remote?.remove(old).catch(e => console.error(e.message));
     }
     save();
     // обновить экран у всех, кто сейчас в сети и знает меня
@@ -254,6 +276,7 @@ const api = {
     let name = '';
     try { name = decodeURIComponent(req.headers['x-file-name'] || ''); } catch {}
     name = name.replace(/[\x00-\x1f\x7f\/\\"]/g, '').trim().slice(-120);
+    if (remote) await remote.put(mid, data).catch(e => { console.error(e.message); throw new Fail(502, 'Не удалось сохранить файл, попробуйте ещё раз'); });
     db.media[mid] = { owner: me.phone, mime, size: data.length, name }; save();
     return { id: mid };
   },
@@ -390,7 +413,7 @@ function events(req, res, url) {
   req.on('close', () => streams.get(me.phone).delete(c));
 }
 
-function media(req, res, mid) {
+async function media(req, res, mid) {
   const me = auth(req);
   const m = Object.hasOwn(db.media, mid) && db.media[mid];
   const allowed = m && (m.owner === me.phone
@@ -398,7 +421,15 @@ function media(req, res, mid) {
     || db.messages.some(x => x.media === mid && (x.to === me.phone || x.from === me.phone))
     || db.statuses.some(s => s.media === mid && canSeeStatus(me.phone, s)));
   if (!allowed) throw new Fail(404, 'Не найдено');
-  const file = path.join(MEDIA, mid); const size = fs.statSync(file).size;
+  const file = path.join(MEDIA, mid);
+  if (remote && !fs.existsSync(file)) {
+    // после перезапуска диск пустой: берём файл из постоянного хранилища
+    const data = await remote.get(mid);
+    if (!data) throw new Fail(404, 'Не найдено');
+    const tmp = `${file}.${id()}`;
+    fs.writeFileSync(tmp, data); fs.renameSync(tmp, file);
+  }
+  const size = fs.statSync(file).size;
   const h = { 'Content-Type': m.mime, 'Accept-Ranges': 'bytes', 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'private, max-age=3600' };
   // присланные файлы только скачиваются и никогда не открываются как страница сайта
   if (m.mime === 'application/octet-stream') h['Content-Disposition'] = "attachment; filename*=UTF-8''" + encodeURIComponent(m.name || 'file').replace(/['()*]/g, c => '%' + c.charCodeAt(0).toString(16));
@@ -418,7 +449,7 @@ function media(req, res, mid) {
 const STATIC = { '/': 'index.html', '/app.js': 'app.js', '/style.css': 'style.css', '/manifest.json': 'manifest.json', '/sw.js': 'sw.js', '/salom.wav': 'salom.wav', '/icon-192.png': 'icon-192.png', '/icon-512.png': 'icon-512.png' };
 const TYPES = { html: 'text/html', js: 'text/javascript', css: 'text/css', json: 'application/json', png: 'image/png', wav: 'audio/wav' };
 
-http.createServer(async (req, res) => {
+const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url, 'http://x');
     const route = api[`${req.method} ${url.pathname}`];
@@ -428,7 +459,7 @@ http.createServer(async (req, res) => {
       return res.end(JSON.stringify(out));
     }
     if (url.pathname === '/api/events') return events(req, res, url);
-    if (url.pathname.startsWith('/media/')) return media(req, res, url.pathname.slice(7));
+    if (url.pathname.startsWith('/media/')) return await media(req, res, url.pathname.slice(7));
     const f = STATIC[url.pathname];
     if (!f) throw new Fail(404, 'Не найдено');
     res.writeHead(200, { 'Content-Type': TYPES[f.split('.').pop()] + (/\.(png|wav)$/.test(f) ? '' : '; charset=utf-8'), 'Cache-Control': 'no-cache' });
@@ -439,4 +470,16 @@ http.createServer(async (req, res) => {
     res.writeHead(typeof e.code === 'number' ? e.code : 500, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ error: typeof e.code === 'number' ? e.message : 'Ошибка сервера' }));
   }
-}).listen(PORT, () => console.log('Мессенджер запущен: http://localhost:' + PORT));
+});
+
+async function boot() {
+  if (remote) {
+    await remote.prepare();
+    const saved = await remote.get('db.json');
+    if (saved) db = JSON.parse(saved.toString('utf8'));
+    db.calls ||= [];
+  }
+  server.listen(PORT, () => console.log(`Мессенджер запущен: http://localhost:${PORT} (${remote ? 'данные в Supabase' : 'данные только на диске'})`));
+}
+// если хранилище недоступно, лучше не запускаться, чем начать с пустой базы и затереть старую
+boot().catch(e => { console.error(e.message); process.exit(1); });
