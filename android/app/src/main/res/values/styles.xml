@@ -1,0 +1,7 @@
+<resources>
+  <color name="brand">#0F7B6C</color>
+  <style name="App" parent="android:Theme.Material.Light.NoActionBar">
+    <item name="android:windowBackground">@drawable/splash</item>
+    <item name="android:statusBarColor">@color/brand</item>
+  </style>
+</resources>

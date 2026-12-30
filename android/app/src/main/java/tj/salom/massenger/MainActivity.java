@@ -30,6 +30,7 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         web = new WebView(this);
+        web.setBackgroundColor(0); // пока страница не нарисована, видна заставка
         setContentView(web);
         WebSettings s = web.getSettings();
         s.setJavaScriptEnabled(true);
@@ -130,7 +131,7 @@ public class MainActivity extends Activity {
     public void onBackPressed() {
         // «Назад» закрывает открытый чат или статус, потом сворачивает приложение
         web.evaluateJavascript(
-                "(function(){var b=document.querySelector('#layer [aria-label=\\'Назад\\'], #layer [aria-label=\\'Закрыть\\']');if(b){b.click();return true}return false})()",
+                "(function(){var b=document.querySelector('.ask button, .menu, #layer [aria-label=\\'Назад\\'], #layer [aria-label=\\'Закрыть\\']');if(b){b.click();return true}return false})()",
                 handled -> { if (!"true".equals(handled)) moveTaskToBack(true); });
     }
 }

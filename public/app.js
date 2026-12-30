@@ -119,6 +119,31 @@ function codeScreen(channels, form) {
     btn('‹ Назад', () => { clearInterval(timer); authScreen(); }, 'btn alt', 'Назад'))));
 }
 
+// ---------- меню, настройки и свои окна подтверждения ----------
+function popup(cls, content, onClose) {
+  const close = () => { back.remove(); onClose?.(); };
+  const back = h('div', { className: cls, onclick: e => { if (e.target === back) close(); } }, content);
+  document.body.append(back);
+  return () => back.remove();
+}
+const ask = (question, yes) => new Promise(done => {
+  const answer = ok => () => { close(); done(ok); };
+  const close = popup('ask', h('div', { className: 'box', role: 'dialog' }, h('p', {}, question),
+    h('div', {}, btn('Отмена', answer(false)), btn(yes, answer(true), 'danger'))), () => done(false));
+});
+function headerMenu() {
+  const close = popup('menu', h('div', { className: 'box' }, btn('⚙️ Настройки', () => { close(); settings(); }, '', 'Настройки')));
+}
+function settings() {
+  screen('Настройки', [
+    h('button', { className: 'row', onclick: profile }, ava(S.me.phone, S.me.name), h('div', { className: 'grow' }, h('b', {}, S.me.name), h('small', {}, S.me.phone))),
+    h('button', { className: 'row logout', onclick: guard(logout) }, '🚪 Выйти')]);
+}
+// заставка с иконкой при входе
+function hideSplash() {
+  setTimeout(() => document.getElementById('splash')?.remove(), Math.max(0, 1000 - performance.now()));
+}
+
 // ---------- главный экран ----------
 function home() {
   const titles = { chats: 'Чаты', status: 'Статусы', contacts: 'Контакты' };
@@ -136,12 +161,12 @@ function home() {
   const fab = (icon, label, onclick, cls = '') => btn(icon, onclick, 'fab ' + cls, label);
   const fabs = tab === 'status' ? [fab('✏️', 'Текстовый статус', () => composeStatus(), 'small'), fab('📷', 'Фото или видео', () => main.querySelector('input[type=file]').click())]
     : tab === 'contacts' ? [fab('📞', 'Новый звонок', pickCall)] : [];
-  $app.replaceChildren(h('header', {}, h('img', { src: LOGO, alt: '', className: 'mini' }), h('h1', {}, tab === 'chats' ? 'SalomMassenger' : titles[tab]), btn('⎋', guard(logout), '', 'Выйти')), main, h('div', { className: 'fabs' }, fabs), nav);
+  $app.replaceChildren(h('header', {}, h('img', { src: LOGO, alt: '', className: 'mini' }), h('h1', {}, tab === 'chats' ? 'SalomMassenger' : titles[tab]), btn('⋮', headerMenu, 'dots', 'Меню')), main, h('div', { className: 'fabs' }, fabs), nav);
   $app.querySelector('header h1').after(btn(ava(S.me.phone, S.me.name), profile, 'me-ava', 'Мой профиль'));
   if (same) main.querySelectorAll('input, textarea').forEach((i, n) => { if (i.type !== 'file') i.value = typed[n] || ''; });
 }
 async function logout() {
-  if (!confirm('Выйти из аккаунта?')) return;
+  if (!await ask('Выйти из аккаунта?', 'Выйти')) return;
   if (call) hangup(); await api('logout', {}); forget(); es.close(); location.reload();
 }
 function renderChats(main) {
@@ -202,7 +227,7 @@ function renderContacts(main) {
       c.registered ? btn('📞', () => startCall(c.phone, false), 'call-btn', 'Позвонить ' + c.name) : btn('Пригласить', guard(async () => {
         await navigator.clipboard.writeText(location.origin); toast('Ссылка скопирована — отправьте другу');
       })),
-      btn('✕', guard(async () => { if (confirm(`Удалить ${c.name}?`)) { await api('contacts/delete', { phone: c.phone }); await refresh(); } }), '', 'Удалить')));
+      btn('✕', guard(async () => { if (await ask(`Удалить контакт «${c.name}»?`, 'Удалить')) { await api('contacts/delete', { phone: c.phone }); await refresh(); } }), '', 'Удалить')));
   }
   main.append(h('p', { className: 'empty' }, 'Ваш номер: ' + S.me.phone));
 }
@@ -391,7 +416,7 @@ function select(mid) {
     btn('↩', act(() => compose.reply(m)), '', 'Ответить'),
     mine && m.type === 'text' ? btn('✏️', act(() => compose.edit(m)), '', 'Изменить') : null,
     btn('🗑', act(async () => {
-      if (confirm(mine ? 'Удалить сообщение у всех?' : 'Удалить сообщение у себя?')) await api('delete', { id: mid });
+      if (await ask(mine ? 'Удалить сообщение у всех?' : 'Удалить сообщение у себя?', 'Удалить')) await api('delete', { id: mid });
     }), '', 'Удалить'),
     btn('↪', act(() => forward(mid)), '', 'Переслать'));
   const react = e => btn(e, act(() => api('react', { id: mid, emoji: e })), '', 'Реакция ' + e);
@@ -665,6 +690,7 @@ function connect() {
   });
 }
 async function start() {
+  setTimeout(hideSplash, 6000); // заставка не должна зависнуть
   navigator.serviceWorker?.register('/sw.js').catch(() => {});
   try { S = await api('state'); remember(); }
   catch (e) {
@@ -679,7 +705,7 @@ async function start() {
   }
   home(); connect(); presence();
 }
-start();
+start().finally(hideSplash);
 
 // меню браузера при долгом нажатии не нужно (кроме полей ввода)
 document.addEventListener('contextmenu', e => { if (!e.target.closest('input, textarea')) e.preventDefault(); });
