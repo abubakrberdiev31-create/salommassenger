@@ -606,6 +606,7 @@ function callScreen() {
 }
 async function onSignal(s) {
   if (s.type === 'offer') {
+    if (call?.id === s.callId) return; // тот же звонок пришёл повторно
     if (call) return void api('signal', { to: s.from, type: 'busy', callId: s.callId, client }).catch(() => {});
     stopRecord(false);
     call = { id: s.callId, peer: s.from, video: s.video, state: 'in', offer: s.data, ice: [], name: nameOf(s.from) === s.from ? `${s.name} (${s.from})` : nameOf(s.from) };
@@ -709,6 +710,7 @@ function connect() {
     const m = JSON.parse(e.data), peer = m.from === S.me.phone ? m.to : m.from;
     if (S.messages.some(x => x.id === m.id)) return;
     S.messages.push(m); S.names[peer] = m.name;
+    if (m.from !== S.me.phone && !document.hidden) new Audio('/salom.wav').play().catch(() => {});
     const box = chat === peer && document.querySelector('#chat .msgs');
     if (box) { if (m.from === peer) showTyping(false);
       box.insertBefore(bubble(m), box.querySelector('.typing')); box.scrollTop = box.scrollHeight; markRead(); if (wide()) home(); }

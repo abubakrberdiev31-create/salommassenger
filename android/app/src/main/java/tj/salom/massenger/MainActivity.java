@@ -2,6 +2,7 @@ package tj.salom.massenger;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.NotificationManager;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.net.ConnectivityManager;
@@ -10,6 +11,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.view.View;
+import android.webkit.CookieManager;
 import android.webkit.PermissionRequest;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -23,9 +25,10 @@ import android.webkit.WebViewClient;
 import java.io.IOException;
 
 public class MainActivity extends Activity {
-    private static final String SERVER = "https://salommassenger.onrender.com";
+    static final String SERVER = "https://salommassenger.onrender.com";
     private volatile boolean useBundled;
     private WebView web;
+    static volatile boolean visible; // приложение сейчас на экране
     private ValueCallback<Uri[]> fileCallback;
 
     @Override
@@ -87,9 +90,31 @@ public class MainActivity extends Activity {
         });
         if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED
                 || checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(new String[]{Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO}, 2);
+            requestPermissions(Build.VERSION.SDK_INT >= 33
+                    ? new String[]{Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO, "android.permission.POST_NOTIFICATIONS"}
+                    : new String[]{Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO}, 2);
         }
         web.loadUrl(SERVER);
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED
+                && checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 3);
+        }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        visible = true;
+        ((NotificationManager) getSystemService(NOTIFICATION_SERVICE)).cancelAll();
+        Intent service = new Intent(this, NotifyService.class);
+        if (Build.VERSION.SDK_INT >= 26) startForegroundService(service); else startService(service);
+    }
+
+    @Override
+    protected void onPause() {
+        visible = false;
+        CookieManager.getInstance().flush();
+        super.onPause();
     }
 
     private boolean sameServer(Uri u) {

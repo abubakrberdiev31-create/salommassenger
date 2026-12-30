@@ -35,6 +35,7 @@ const clean = (s, n) => String(s || '').trim().slice(0, n);
 
 class Fail extends Error { constructor(code, msg) { super(msg); this.code = code; } }
 
+const ringing = new Map(); // номер -> { callId, until, signals }
 const streams = new Map(); // phone -> Set<{res, client}>
 function push(phone, event, data, exceptClient) {
   for (const c of streams.get(phone) || [])
@@ -188,7 +189,9 @@ const api = {
     return pub(u);
   },
   async 'POST /api/logout'(req, res) {
-    const t = cookie(req); if (t) delete db.sessions[sha(t)]; save();
+    const t = cookie(req); const phone = t && db.sessions[sha(t)];
+    if (t) delete db.sessions[sha(t)]; save();
+    for (const c of streams.get(phone) || []) c.res.end(); // остальные переподключатся сами
     res.setHeader('Set-Cookie', 'sid=; Path=/; Max-Age=0');
     return {};
   },
@@ -342,7 +345,12 @@ const api = {
       throw new Fail(400, 'Неверный сигнал');
     if (b.type === 'offer') limit('call:' + me.phone, 20, 60000);
     const online = !!streams.get(to)?.size;
-    push(to, 'signal', { from: me.phone, name: me.name, type: b.type, callId: b.callId, video: !!b.video, data: b.data });
+    const signal = { from: me.phone, name: me.name, type: b.type, callId: b.callId, video: !!b.video, data: b.data };
+    push(to, 'signal', signal);
+    if (b.type === 'offer') ringing.set(to, { callId: b.callId, until: Date.now() + 40000, signals: [signal] });
+    else if (b.type === 'ice' && ringing.get(to)?.callId === b.callId && ringing.get(to).signals.length < 60) ringing.get(to).signals.push(signal);
+    else if (b.type === 'end' && ringing.get(to)?.callId === b.callId) ringing.delete(to);
+    if (['answer', 'end', 'busy'].includes(b.type) && ringing.get(me.phone)?.callId === b.callId) ringing.delete(me.phone);
     // история звонков
     const callId = String(b.callId).slice(0, 80);
     if (b.type === 'offer') {
@@ -367,6 +375,9 @@ function events(req, res, url) {
   const c = { res, client: url.searchParams.get('client') };
   if (!streams.has(me.phone)) streams.set(me.phone, new Set());
   streams.get(me.phone).add(c);
+  const call = ringing.get(me.phone);
+  if (call && call.until > Date.now() && c.client !== 'android-notify')
+    for (const s of call.signals) res.write(`event: signal\ndata: ${JSON.stringify(s)}\n\n`);
   req.on('close', () => streams.get(me.phone).delete(c));
 }
 
@@ -393,8 +404,8 @@ function media(req, res, mid) {
   fs.createReadStream(file, { start, end }).pipe(res);
 }
 
-const STATIC = { '/': 'index.html', '/app.js': 'app.js', '/style.css': 'style.css', '/manifest.json': 'manifest.json', '/sw.js': 'sw.js', '/icon-192.png': 'icon-192.png', '/icon-512.png': 'icon-512.png' };
-const TYPES = { html: 'text/html', js: 'text/javascript', css: 'text/css', json: 'application/json', png: 'image/png' };
+const STATIC = { '/': 'index.html', '/app.js': 'app.js', '/style.css': 'style.css', '/manifest.json': 'manifest.json', '/sw.js': 'sw.js', '/salom.wav': 'salom.wav', '/icon-192.png': 'icon-192.png', '/icon-512.png': 'icon-512.png' };
+const TYPES = { html: 'text/html', js: 'text/javascript', css: 'text/css', json: 'application/json', png: 'image/png', wav: 'audio/wav' };
 
 http.createServer(async (req, res) => {
   try {
@@ -409,7 +420,7 @@ http.createServer(async (req, res) => {
     if (url.pathname.startsWith('/media/')) return media(req, res, url.pathname.slice(7));
     const f = STATIC[url.pathname];
     if (!f) throw new Fail(404, 'Не найдено');
-    res.writeHead(200, { 'Content-Type': TYPES[f.split('.').pop()] + (f.endsWith('.png') ? '' : '; charset=utf-8'), 'Cache-Control': 'no-cache' });
+    res.writeHead(200, { 'Content-Type': TYPES[f.split('.').pop()] + (/\.(png|wav)$/.test(f) ? '' : '; charset=utf-8'), 'Cache-Control': 'no-cache' });
     res.end(fs.readFileSync(path.join(__dirname, 'public', f)));
   } catch (e) {
     if (!e.code || typeof e.code !== 'number') console.error(e);
