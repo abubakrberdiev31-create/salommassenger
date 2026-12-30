@@ -2,9 +2,10 @@ package tj.salom.massenger;
 
 import android.Manifest;
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.net.ConnectivityManager;
+import android.net.NetworkInfo;
 import android.net.Uri;
 import android.os.Bundle;
 import android.webkit.PermissionRequest;
@@ -12,12 +13,16 @@ import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 
+import java.io.IOException;
+
 public class MainActivity extends Activity {
     private static final String SERVER = "https://salommassenger.onrender.com";
+    private volatile boolean useBundled;
     private WebView web;
     private ValueCallback<Uri[]> fileCallback;
 
@@ -38,8 +43,18 @@ public class MainActivity extends Activity {
                 return true;
             }
             @Override
+            public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest r) {
+                if ("GET".equals(r.getMethod()) && sameServer(r.getUrl()) && (useBundled || !online()))
+                    return bundled(r.getUrl());
+                return null;
+            }
+            @Override
             public void onReceivedError(WebView v, WebResourceRequest r, WebResourceError e) {
-                if (r.isForMainFrame()) showOffline();
+                // страница не открылась: берём копию из приложения, без окон и ошибок
+                if (r.isForMainFrame() && !useBundled) {
+                    useBundled = true;
+                    v.post(() -> v.loadUrl(SERVER));
+                }
             }
         });
         web.setWebChromeClient(new WebChromeClient() {
@@ -77,13 +92,30 @@ public class MainActivity extends Activity {
                 && u.getAuthority().equals(mine.getAuthority());
     }
 
-    private void showOffline() {
-        new AlertDialog.Builder(this)
-                .setTitle("Нет связи")
-                .setMessage("Проверьте интернет и попробуйте ещё раз.")
-                .setCancelable(false)
-                .setPositiveButton("Повторить", (d, w) -> web.loadUrl(SERVER))
-                .show();
+    private boolean online() {
+        ConnectivityManager cm = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+        NetworkInfo net = cm.getActiveNetworkInfo();
+        return net != null && net.isConnected();
+    }
+
+    // Экраны приложения, вложенные в APK: показываются, когда до сервера не достучаться.
+    private WebResourceResponse bundled(Uri u) {
+        String path = u.getPath() == null ? "/" : u.getPath();
+        String name, type;
+        switch (path) {
+            case "":
+            case "/": name = "index.html"; type = "text/html"; break;
+            case "/app.js": name = "app.js"; type = "text/javascript"; break;
+            case "/style.css": name = "style.css"; type = "text/css"; break;
+            case "/manifest.json": name = "manifest.json"; type = "application/json"; break;
+            case "/icon-192.png": name = "icon-192.png"; type = "image/png"; break;
+            default: return null;
+        }
+        try {
+            return new WebResourceResponse(type, "utf-8", getAssets().open(name));
+        } catch (IOException e) {
+            return null;
+        }
     }
 
     @Override
