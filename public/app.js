@@ -14,22 +14,41 @@ function h(tag, props = {}, ...kids) {
 const btn = (label, onclick, cls = '', title = '') => h('button', { type: 'button', className: cls, onclick, title: title || label, 'aria-label': title || label }, label);
 let toastT;
 function toast(t) { const e = document.getElementById('toast'); e.textContent = t; e.style.display = 'block'; clearTimeout(toastT); toastT = setTimeout(() => e.style.display = 'none', 3500); }
+// ---------- сеть ----------
+const setNet = ok => document.body.classList.toggle('offline', !ok);
+async function request(url, options) {
+  let r;
+  try { r = await fetch(url, options); } catch { setNet(false); throw new Error('Нет сети'); }
+  setNet(r.status < 502);
+  return r;
+}
+window.addEventListener('offline', () => setNet(false));
+// копия чатов на телефоне, чтобы их было видно без интернета
+const STORE = 'salom-state';
+function remember() { try { localStorage.setItem(STORE, JSON.stringify(S)); } catch {} }
+function remembered() { try { return JSON.parse(localStorage.getItem(STORE)); } catch { return null; } }
+function forget() { try { localStorage.removeItem(STORE); } catch {} }
+function countUnread() {
+  unread = {};
+  for (const m of S.messages) if (m.to === S.me.phone && !m.read && m.from !== chat) unread[m.from] = (unread[m.from] || 0) + 1;
+}
+
 async function api(url, data) {
-  const r = await fetch('/api/' + url, data ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) } : {});
+  const r = await request('/api/' + url, data ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) } : {});
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw Object.assign(new Error(j.error || 'Ошибка сети'), { status: r.status });
   return j;
 }
 const guard = fn => async (...a) => { try { await fn(...a); } catch (e) { toast(e.message); } };
 async function upload(blob) {
-  const r = await fetch('/api/upload', { method: 'POST', headers: { 'Content-Type': blob.type.split(';')[0] }, body: blob });
+  const r = await request('/api/upload', { method: 'POST', headers: { 'Content-Type': blob.type.split(';')[0] }, body: blob });
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(j.error || 'Не удалось загрузить');
   return j.id;
 }
 const nameOf = p => S.contacts.find(c => c.phone === p)?.name || S.names[p] || p;
 const ava = (phone, name, ring) => h('div', { className: 'ava' + (ring ? ' ring' : '') },
-  S.avatars[phone] ? h('img', { src: '/media/' + S.avatars[phone], alt: '' }) : [...name][0].toUpperCase());
+  S.avatars[phone] ? h('img', { src: '/media/' + S.avatars[phone], alt: '', onerror: e => e.target.replaceWith([...name][0].toUpperCase()) }) : [...name][0].toUpperCase());
 
 // ---------- профиль и аватарка ----------
 // Обрезаем фото по центру в квадрат и уменьшаем, чтобы быстро грузилось.
@@ -92,7 +111,7 @@ function home() {
 }
 async function logout() {
   if (!confirm('Выйти из аккаунта?')) return;
-  if (call) hangup(); await api('logout', {}); es.close(); location.reload();
+  if (call) hangup(); await api('logout', {}); forget(); es.close(); location.reload();
 }
 function renderChats(main) {
   const last = {};
@@ -558,8 +577,7 @@ document.addEventListener('visibilitychange', presence);
 
 // ---------- запуск и события ----------
 async function refresh() {
-  S = await api('state'); unread = {};
-  for (const m of S.messages) if (m.to === S.me.phone && !m.read && m.from !== chat) unread[m.from] = (unread[m.from] || 0) + 1;
+  S = await api('state'); countUnread(); remember();
   if (!chat || wide()) home();
 }
 function connect() {
@@ -567,6 +585,18 @@ function connect() {
   es = new EventSource('/api/events?client=' + client);
   es.onopen = guard(async () => { await refresh(); if (chat && !rec) openChat(chat); });
   es.addEventListener('refresh', guard(refresh));
+  for (const k of ['message', 'update', 'removed', 'read']) es.addEventListener(k, () => setTimeout(remember, 0));
+  es.addEventListener('open', () => setNet(true));
+  const source = es;
+  es.addEventListener('error', () => {
+    setNet(false);
+    // после ответа с ошибкой браузер сам не переподключается
+    if (source.readyState === 2) setTimeout(async () => {
+      if (es !== source) return;
+      try { await api('state'); } catch (e) { if (e.status === 401) { forget(); return location.reload(); } }
+      connect();
+    }, 3000);
+  });
   es.addEventListener('signal', e => onSignal(JSON.parse(e.data)).catch(err => toast(err.message)));
   es.addEventListener('taken', e => { if (call?.state === 'in' && call.id === JSON.parse(e.data).callId) endCall(); });
   es.addEventListener('update', e => {
@@ -604,7 +634,18 @@ function connect() {
   });
 }
 async function start() {
-  try { S = await api('state'); } catch (e) { if (e.status === 401) return authScreen(); return toast(e.message); }
+  navigator.serviceWorker?.register('/sw.js').catch(() => {});
+  try { S = await api('state'); remember(); }
+  catch (e) {
+    if (e.status === 401) { forget(); return authScreen(); }
+    setNet(false);
+    S = remembered();
+    if (!S) {
+      $app.replaceChildren(h('p', { className: 'empty waiting' }, 'Ожидание сети…'));
+      return void setTimeout(start, 3000);
+    }
+    countUnread();
+  }
   home(); connect(); presence();
 }
 start();
