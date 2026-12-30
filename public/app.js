@@ -52,8 +52,10 @@ async function api(url, data) {
   return j;
 }
 const guard = fn => async (...a) => { try { await fn(...a); } catch (e) { toast(e.message); } };
-async function upload(blob) {
-  const r = await request('/api/upload', { method: 'POST', headers: { 'Content-Type': blob.type.split(';')[0] }, body: blob });
+async function upload(blob, type = blob.type.split(';')[0]) {
+  const headers = { 'Content-Type': type };
+  if (blob.name) headers['X-File-Name'] = encodeURIComponent(blob.name);
+  const r = await request('/api/upload', { method: 'POST', headers, body: blob });
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(j.error || 'Не удалось загрузить');
   return j.id;
@@ -202,7 +204,7 @@ function renderChats(main) {
   if (!list.length) main.append(h('p', { className: 'empty' }, 'Пока нет чатов. Откройте «Контакты», добавьте номер и напишите.'));
   for (const [p, m] of list) main.append(h('button', { className: 'row', onclick: () => openChat(p) },
     ava(p, nameOf(p)),
-    h('div', { className: 'grow' }, h('b', {}, nameOf(p)), h('small', {}, m.type === 'text' ? m.text : m.type === 'voice' ? '🎤 Голосовое' : '⭕ Кружок')),
+    h('div', { className: 'grow' }, h('b', {}, nameOf(p)), h('small', {}, preview(m))),
     unread[p] ? h('span', { className: 'badge' }, String(unread[p])) : h('small', {}, hm(m.time))));
 }
 // ---------- общие элементы ----------
@@ -370,6 +372,7 @@ function openChat(p) {
   };
   input.onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendText(); } };
   const idle = () => bar.replaceChildren(input,
+    btn('📎', () => attach(p), '', 'Прикрепить'),
     btn('🎤', () => record(p, 'voice', bar, idle), '', 'Голосовое'),
     btn('⭕', () => record(p, 'circle', bar, idle), '', 'Кружок до 20 секунд'),
     btn('➤', sendText, 'send', 'Отправить'));
@@ -388,6 +391,10 @@ function closeChat() { unselect(); stopRecord(false); chat = null; $layer.replac
 function bubble(m) {
   let content;
   if (m.type === 'text') content = m.text;
+  else if (m.type === 'image') content = h('img', { src: '/media/' + m.media, alt: 'Фото', className: 'att', onclick: () => showPhoto(m.media) });
+  else if (m.type === 'video') content = h('video', { src: '/media/' + m.media + '#t=0.1', controls: true, playsInline: true, preload: 'metadata', className: 'att' });
+  else if (m.type === 'file') content = h('a', { href: '/media/' + m.media, download: m.fileName, className: 'file' },
+    h('span', {}, '📄'), h('div', {}, h('b', {}, m.fileName), h('small', {}, sizeText(m.size) + ' · скачать')));
   else if (m.type === 'voice') content = h('audio', { src: '/media/' + m.media, controls: true, preload: 'metadata' });
   else {
     const v = h('video', { src: '/media/' + m.media + '#t=0.1', playsInline: true, preload: 'metadata' });
@@ -407,7 +414,33 @@ function bubble(m) {
   longPress(el, () => select(m.id));
   return el;
 }
-const preview = m => m.type === 'text' ? m.text : m.type === 'voice' ? '🎤 Голосовое' : '⭕ Кружок';
+const preview = m => ({ text: m.text, voice: '🎤 Голосовое', circle: '⭕ Кружок', image: '📷 Фото', video: '🎬 Видео', file: '📄 ' + m.fileName })[m.type];
+const sizeText = n => n < 1048576 ? Math.max(1, Math.round(n / 1024)) + ' КБ' : (n / 1048576).toFixed(1) + ' МБ';
+
+// ---------- фото, видео и файлы ----------
+const PHOTO = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'], VIDEO = ['video/mp4', 'video/webm', 'video/quicktime'];
+async function sendFile(to, file, asFile) {
+  if (file.size > 25 * 1048576) throw new Error('Файл больше 25 МБ, такой отправить нельзя');
+  const type = !asFile && PHOTO.includes(file.type) ? 'image' : !asFile && VIDEO.includes(file.type) ? 'video' : 'file';
+  toast('Отправляем…');
+  const media = await upload(file, type === 'file' ? 'application/octet-stream' : file.type);
+  await api('send', { to, type, media });
+  toast('Отправлено');
+}
+function attach(to) {
+  const pick = (accept, asFile) => {
+    const input = h('input', { type: 'file', hidden: true });
+    if (accept) input.accept = accept;
+    input.onchange = guard(async () => { input.remove(); if (input.files[0]) await sendFile(to, input.files[0], asFile); });
+    document.body.append(input); input.click();
+  };
+  const close = popup('menu attach', h('div', { className: 'box' },
+    btn('🖼️ Фото или видео', () => { close(); pick('image/*,video/*'); }, '', 'Фото или видео'),
+    btn('📄 Файл', () => { close(); pick('', true); }, '', 'Файл')));
+}
+function showPhoto(mid) {
+  const close = popup('photo viewer', [h('img', { src: '/media/' + mid, alt: 'Фото' }), btn('✕', () => close(), '', 'Закрыть фото')]);
+}
 
 // ---------- меню по долгому нажатию ----------
 function longPress(el, action) {
@@ -422,7 +455,8 @@ function longPress(el, action) {
   // правая кнопка мыши на компьютере открывает меню сразу
   el.addEventListener('contextmenu', e => { e.preventDefault(); if (e.pointerType === 'mouse' || e.button === 2) { cancel(); action(); } });
   // отпускание после долгого нажатия не должно запускать кружок или закрывать меню
-  el.addEventListener('click', e => { if (fired) { e.stopPropagation(); e.preventDefault(); fired = false; } else unselect(); e.stopPropagation(); }, true);
+  el.addEventListener('click', e => { if (fired) { e.stopImmediatePropagation(); e.preventDefault(); fired = false; } }, true);
+  el.addEventListener('click', e => { unselect(); e.stopPropagation(); });
 }
 let selected = null;
 function unselect() {

@@ -2,6 +2,7 @@ package tj.salom.massenger;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.DownloadManager;
 import android.app.NotificationManager;
 import android.content.Intent;
 import android.content.pm.PackageManager;
@@ -10,9 +11,11 @@ import android.net.NetworkInfo;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
 import android.view.View;
 import android.webkit.CookieManager;
 import android.webkit.PermissionRequest;
+import android.webkit.URLUtil;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
@@ -21,6 +24,7 @@ import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.Toast;
 
 import java.io.IOException;
 
@@ -44,6 +48,26 @@ public class MainActivity extends Activity {
         if (Build.VERSION.SDK_INT >= 26) web.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
         s.setDomStorageEnabled(true);
         s.setMediaPlaybackRequiresUserGesture(false);
+        web.setDownloadListener((url, agent, disposition, mime, length) -> {
+            Uri u = Uri.parse(url);
+            if (!sameServer(u)) return;
+            String name = URLUtil.guessFileName(url, disposition, mime);
+            int at = disposition == null ? -1 : disposition.indexOf("filename*=UTF-8''");
+            if (at >= 0) name = Uri.decode(disposition.substring(at + 17)).replace("/", "_");
+            try {
+                DownloadManager.Request r = new DownloadManager.Request(u);
+                String cookie = CookieManager.getInstance().getCookie(url);
+                if (cookie != null) r.addRequestHeader("Cookie", cookie);
+                r.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+                r.setTitle(name);
+                if (Build.VERSION.SDK_INT >= 29) r.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name);
+                else r.setDestinationInExternalFilesDir(this, Environment.DIRECTORY_DOWNLOADS, name);
+                ((DownloadManager) getSystemService(DOWNLOAD_SERVICE)).enqueue(r);
+                Toast.makeText(this, "Скачиваем: " + name, Toast.LENGTH_SHORT).show();
+            } catch (Exception e) {
+                Toast.makeText(this, "Не удалось скачать файл", Toast.LENGTH_SHORT).show();
+            }
+        });
         web.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
@@ -161,7 +185,7 @@ public class MainActivity extends Activity {
     public void onBackPressed() {
         // «Назад» закрывает открытый чат или статус, потом сворачивает приложение
         web.evaluateJavascript(
-                "(function(){var b=document.querySelector('.ask button, .menu, #layer [aria-label=\\'Назад\\'], #layer [aria-label=\\'Закрыть\\']');if(b){b.click();return true}return false})()",
+                "(function(){var b=document.querySelector('.ask button, .menu, .photo button, #layer [aria-label=\\'Назад\\'], #layer [aria-label=\\'Закрыть\\']');if(b){b.click();return true}return false})()",
                 handled -> { if (!"true".equals(handled)) moveTaskToBack(true); });
     }
 }

@@ -9,7 +9,7 @@ const DATA = process.env.DATA_DIR || path.join(__dirname, 'data');
 const MEDIA = path.join(DATA, 'media');
 const DB = path.join(DATA, 'db.json');
 const DAY = 86400000;
-const MAX_FILE = 15 * 1024 * 1024;
+const MAX_FILE = 25 * 1024 * 1024;
 const MAX_USER_BYTES = 300 * 1024 * 1024;
 fs.mkdirSync(MEDIA, { recursive: true });
 
@@ -244,14 +244,17 @@ const api = {
   async 'POST /api/upload'(req) {
     const me = auth(req);
     const mime = (req.headers['content-type'] || '').split(';')[0];
-    if (!/^(audio\/(webm|mp4|ogg|mpeg)|video\/(webm|mp4|quicktime)|image\/(jpeg|png|webp|gif))$/.test(mime))
+    if (!/^(audio\/(webm|mp4|ogg|mpeg)|video\/(webm|mp4|quicktime)|image\/(jpeg|png|webp|gif)|application\/octet-stream)$/.test(mime))
       throw new Fail(415, 'Этот формат не поддерживается');
     const data = await body(req, MAX_FILE);
     const used = Object.values(db.media).reduce((n, m) => n + (m.owner === me.phone ? m.size : 0), 0);
     if (!data.length || used + data.length > MAX_USER_BYTES) throw new Fail(413, 'Пустой файл или закончилось место');
     const mid = id();
     fs.writeFileSync(path.join(MEDIA, mid), data);
-    db.media[mid] = { owner: me.phone, mime, size: data.length }; save();
+    let name = '';
+    try { name = decodeURIComponent(req.headers['x-file-name'] || ''); } catch {}
+    name = name.replace(/[\x00-\x1f\x7f\/\\"]/g, '').trim().slice(-120);
+    db.media[mid] = { owner: me.phone, mime, size: data.length, name }; save();
     return { id: mid };
   },
   async 'POST /api/send'(req) {
@@ -263,6 +266,11 @@ const api = {
     if (b.type === 'text') { m.text = clean(b.text, 4000); if (!m.text) throw new Fail(400, 'Пустое сообщение'); }
     else if (b.type === 'voice') m.media = ownMedia(me, b.media, ['audio']);
     else if (b.type === 'circle') m.media = ownMedia(me, b.media, ['video']);
+    else if (b.type === 'image' || b.type === 'video') m.media = ownMedia(me, b.media, [b.type]);
+    else if (b.type === 'file') {
+      m.media = ownMedia(me, b.media, ['application']);
+      m.fileName = db.media[m.media].name || 'файл'; m.size = db.media[m.media].size;
+    }
     else throw new Fail(400, 'Неизвестный тип');
     if (b.replyTo) {
       const q = myMessage(me, b.replyTo);
@@ -309,6 +317,7 @@ const api = {
     limit('send:' + me.phone, 60, 60000);
     const m = { id: id(), from: me.phone, to, type: src.type, time: Date.now(), forwarded: true };
     if (src.type === 'text') m.text = src.text; else m.media = src.media;
+    if (src.type === 'file') { m.fileName = src.fileName; m.size = src.size; }
     db.messages.push(m); save();
     push(to, 'message', { ...m, name: me.name });
     push(me.phone, 'message', { ...m, name: db.users[to].name });
@@ -391,6 +400,8 @@ function media(req, res, mid) {
   if (!allowed) throw new Fail(404, 'Не найдено');
   const file = path.join(MEDIA, mid); const size = fs.statSync(file).size;
   const h = { 'Content-Type': m.mime, 'Accept-Ranges': 'bytes', 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'private, max-age=3600' };
+  // присланные файлы только скачиваются и никогда не открываются как страница сайта
+  if (m.mime === 'application/octet-stream') h['Content-Disposition'] = "attachment; filename*=UTF-8''" + encodeURIComponent(m.name || 'file').replace(/['()*]/g, c => '%' + c.charCodeAt(0).toString(16));
   // Range нужен, чтобы звук и видео играли на iPhone
   const r = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || '');
   let start = 0, end = size - 1, code = 200;

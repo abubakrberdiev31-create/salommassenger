@@ -206,7 +206,9 @@ public class NotifyService extends Service {
         prefs.edit().putLong("last", time).apply();
         if (MainActivity.visible) return;
         String type = m.optString("type");
-        String text = type.equals("voice") ? "🎤 Голосовое сообщение" : type.equals("circle") ? "⭕ Кружок" : m.optString("text");
+        String text = type.equals("voice") ? "🎤 Голосовое сообщение" : type.equals("circle") ? "⭕ Кружок"
+                : type.equals("image") ? "📷 Фото" : type.equals("video") ? "🎬 Видео"
+                : type.equals("file") ? "📄 " + m.optString("fileName") : m.optString("text");
         manager.notify(m.getString("from").hashCode(), builder(MESSAGES)
                 .setContentTitle(name)
                 .setContentText(text)
